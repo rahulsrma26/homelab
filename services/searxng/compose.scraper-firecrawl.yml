@@ -91,9 +91,12 @@ services:
 
   # the job queue's messages
   firecrawl-rabbitmq:
-    image: rabbitmq:${FIRECRAWL_RABBITMQ_VERSION:-4.3.7-alpine@sha256:d363f79df91b170122c5ab6043d39d1c2612e83d333b1fc2bc84c8125272af79}
+    image: rabbitmq:${FIRECRAWL_RABBITMQ_VERSION:-3-management@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69}
     container_name: firecrawl-rabbitmq
     restart: unless-stopped
+    # its messages are jobs only: in memory, so no old data meets another version
+    tmpfs:
+      - /var/lib/rabbitmq
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
       interval: 10s

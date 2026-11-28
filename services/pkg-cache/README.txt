@@ -4,7 +4,9 @@ port 3142) and Docker Hub images (a pull-through registry mirror, port 5000).
 Why: faster installs, updates and CI runs, and Docker Hub's anonymous limit (100 pulls per
 6 hours per public IP, shared by every host and CI) is far away. Disposable: nothing to back
 up. Eviction: packages nobody asked for in APT_KEEP_DAYS go, and above APT_MAX_GB the least
-recently used ones first (to 80 %); image layers go MIRROR_KEEP after they were cached. Sizing:
+recently used ones first (to 80 %); image layers go MIRROR_KEEP after they were cached (the
+registry runs without its in-memory blob descriptor cache: with it, a pull of a layer the expiry
+removed failed with "short read ... got 0" until a restart; tests/pkg-cache). Sizing:
 a home lab needs ~10 GB of packages and ~15–40 GB of images; put CACHE_DIR on a disk or dataset
 with a quota (e.g. 128 GB): a full disk would fail downloads through the cache instead of
 falling back. Safe: apt checks Debian's signatures, and the templates pull images by

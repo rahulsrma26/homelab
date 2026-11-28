@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+# Put known test data into Immich through its API: the first admin, one uploaded photo, an album with it.
+import json, secrets, sys, uuid
+sys.path.insert(0, __file__.rsplit('/', 1)[0]); from _api import *
+wait_ready()
+pw = 'Ls-' + secrets.token_hex(12)
+call('/auth/admin-sign-up', {'email': EMAIL, 'password': pw, 'name': 'labseed'})
+h = token(pw)
+img, b = png(1), uuid.uuid4().hex
+fields = {'deviceAssetId': 'labseed-1', 'deviceId': 'labseed', 'fileCreatedAt': '2020-01-02T03:04:05.000Z',
+          'fileModifiedAt': '2020-01-02T03:04:05.000Z'}
+body = b''.join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in fields.items())
+body += (f'--{b}\r\nContent-Disposition: form-data; name="assetData"; filename="labseed.png"\r\n'
+         f'Content-Type: image/png\r\n\r\n').encode() + img + f'\r\n--{b}--\r\n'.encode()
+asset = call('/assets', body, 'POST', {**h, 'Content-Type': f'multipart/form-data; boundary={b}'})['id']
+album = call('/albums', {'albumName': 'labseed quokka', 'assetIds': [asset]}, 'POST', h)['id']
+json.dump({'password': pw, 'asset': asset, 'album': album}, open(STATE, 'w'))
+print('seed: an admin, a photo, an album with it')

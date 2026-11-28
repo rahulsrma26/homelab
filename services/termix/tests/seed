@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+# Put a known user into Termix (the first user becomes its admin), through its API.
+import json, secrets, sys
+sys.path.insert(0, __file__.rsplit('/', 1)[0]); from _api import *
+wait_ready()
+pw = 'Ls-' + secrets.token_hex(12)
+r = call('/users/create', {'username': 'labseed', 'password': pw})
+assert r.get('is_admin') is True, f'create: {r}'
+login('labseed', pw)
+json.dump({'password': pw}, open(STATE, 'w'))
+print('seed: the admin user')

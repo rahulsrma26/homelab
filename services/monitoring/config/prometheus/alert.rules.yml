@@ -12,16 +12,27 @@ groups:
 
   - name: proxmox-hosts
     rules:
-      # Targets Prometheus scrapes itself (pve-exporter, prometheus)
+      # Targets Prometheus scrapes itself (pve-exporter, prometheus) and the hosts' node metrics;
+      # the SMART exporter and Traefik's metrics port have their own warnings below.
+      # Two steps: a warning at once (most often a reboot), critical once it lasts 15 minutes
+      # (longer than a reboot); the critical one mutes the warning (Alertmanager's inhibit rule).
       - alert: HostDown
-        expr: up{job!="traefik"} == 0
+        expr: &host_down up{job!~"traefik|proxmox-smartctl-exporters"} == 0
         for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host {{ $labels.instance }} is down (a reboot? critical if it lasts 15 minutes)"
+
+      - alert: HostDown
+        expr: *host_down
+        for: 15m
         labels:
           severity: critical
         annotations:
           summary: "Host {{ $labels.instance }} is down"
 
-      # Traefik's metrics port: only the certificate-expiry data (Traefik itself down shows everywhere)
+      # Traefik's metrics port: certificate expiry and the Web services dashboard (Traefik itself down shows everywhere)
       - alert: CertMetricsUnreachable
         expr: up{job="traefik"} == 0
         for: 15m
@@ -30,14 +41,25 @@ groups:
         annotations:
           summary: "Traefik's metrics at {{ $labels.instance }} can't be read: certificate expiry isn't checked (firewall, or the metrics port)"
 
+      # The SMART exporter (scraped every 5 min) gave no answer for 15 min: a disk that hangs on
+      # SMART queries, or the exporter down. One missed scrape is not enough (the host is fine).
+      - alert: SmartExporterDown
+        expr: max_over_time(up{job="proxmox-smartctl-exporters"}[16m]) == 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}'s SMART exporter hasn't answered for 15 minutes: disk health isn't checked (a disk hanging on SMART queries, or smartctl_exporter down)"
+
       # Hosts and guests that PUSH metrics with Alloy never report up == 0 when they
       # die — their samples just stop. Remember each host for a day after its last
       # sample; after that it is forgotten (expiry does not establish recovery).
       # When a Proxmox host goes silent, its guests do too: only the host alerts, not each guest.
       # Guests are matched to their host by name (pve-exporter's guest list, remembered for a
       # day, since a dead host can't be asked): a guest's Proxmox name must equal its hostname.
+      # Two steps like HostDown: a warning once samples stop (5 min after the last one), critical
+      # 10 minutes later (15 minutes without metrics, longer than a reboot).
       - alert: HostNotReporting
-        expr: |
+        expr: &not_reporting |
           (max by (instance) (max_over_time(node_boot_time_seconds[1d])) unless max by (instance) (node_boot_time_seconds))
           unless on(instance)
           (
@@ -48,6 +70,18 @@ groups:
               "node", "$1", "instance", "(.*)"
             )
           )
+          # a GPU VM shut down on purpose for a spare VM on its GPUs (scripts/gpu-switch), and the
+          # 10 minutes after, while it starts again
+          unless on(instance)
+          label_replace(max by (name) (max_over_time(gpu_switch_parked[10m])), "instance", "$1", "name", "(.*)")
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} stopped sending metrics (a reboot? critical if it lasts 15 minutes)"
+
+      - alert: HostNotReporting
+        expr: *not_reporting
+        for: 10m
         labels:
           severity: critical
         annotations:
@@ -157,33 +191,109 @@ groups:
       # an SSD. Hosts only: guests see virtual disks, and LXCs see the host's disks again.
       # Per disk serial, hour by hour: kernel names (nvme0n1, sda) can swap at a reboot (topk: old
       # and new disk info overlap for a few minutes after it)
+      # Not USB-attached disks (udev path "…-usb-…"): download and scratch disks, whose writes
+      # come and go with what's being downloaded
       - alert: DiskWritesSurge
         expr: |
-          avg_over_time((max by (instance, serial, model) (rate(node_disk_written_bytes_total{job="proxmox-node-exporters", device=~"nvme[0-9]+n[0-9]+|sd[a-z]+"}[1h]) * on (instance, device) group_left (serial, model) topk by (instance, device) (1, node_disk_info)))[1d:1h]) * 86400 > 50e9
+          avg_over_time((max by (instance, serial, model) (rate(node_disk_written_bytes_total{job="proxmox-node-exporters", device=~"nvme[0-9]+n[0-9]+|sd[a-z]+"}[1h]) * on (instance, device) group_left (serial, model) topk by (instance, device) (1, node_disk_info{path!~".*-usb-.*"})))[1d:1h]) * 86400 > 50e9
           and
-          avg_over_time((max by (instance, serial, model) (rate(node_disk_written_bytes_total{job="proxmox-node-exporters", device=~"nvme[0-9]+n[0-9]+|sd[a-z]+"}[1h]) * on (instance, device) group_left (serial, model) topk by (instance, device) (1, node_disk_info)))[1d:1h])
-            > 3 * avg_over_time((max by (instance, serial, model) (rate(node_disk_written_bytes_total{job="proxmox-node-exporters", device=~"nvme[0-9]+n[0-9]+|sd[a-z]+"}[1h]) * on (instance, device) group_left (serial, model) topk by (instance, device) (1, node_disk_info)))[7d:1h] offset 1d)
+          avg_over_time((max by (instance, serial, model) (rate(node_disk_written_bytes_total{job="proxmox-node-exporters", device=~"nvme[0-9]+n[0-9]+|sd[a-z]+"}[1h]) * on (instance, device) group_left (serial, model) topk by (instance, device) (1, node_disk_info{path!~".*-usb-.*"})))[1d:1h])
+            > 3 * avg_over_time((max by (instance, serial, model) (rate(node_disk_written_bytes_total{job="proxmox-node-exporters", device=~"nvme[0-9]+n[0-9]+|sd[a-z]+"}[1h]) * on (instance, device) group_left (serial, model) topk by (instance, device) (1, node_disk_info{path!~".*-usb-.*"})))[7d:1h] offset 1d)
         for: 1h
         labels:
           severity: warning
         annotations:
           summary: "{{ $labels.instance }} {{ $labels.model }} ({{ $labels.serial }}) wrote {{ $value | humanize1024 }}B in 24 h, over 3× its usual day"
 
+      # by serial, not device: NVMe names (nvme0, nvme1) can swap between boots; right after a swap
+      # two info series share a name for a few minutes, so the newest one names the drive
       - alert: SmartDriveWear
-        expr: smartctl_device_percentage_used > 80
+        expr: |
+          max by (instance, serial_number, model_name) (smartctl_device_percentage_used
+            * on (instance, device) group_left (serial_number, model_name)
+              (0 * topk by (instance, device) (1, timestamp(smartctl_device)) + 1)) > 80
         for: 1h
         labels:
           severity: warning
         annotations:
-          summary: "Drive wear {{ $value }}% on {{ $labels.instance }} device {{ $labels.device }}"
+          summary: "Drive wear {{ $value }}% on {{ $labels.instance }}: {{ $labels.model_name }} ({{ $labels.serial_number }})"
+
+      # SATA SSDs report their remaining life as a normalized attribute (100 new, counting down)
+      - alert: SmartSsdLifeLow
+        expr: |
+          min by (instance, serial_number, model_name) (smartctl_device_attribute{attribute_value_type="value",
+              attribute_name=~"Media_Wearout_Indicator|Wear_Leveling_Count|Percent_Lifetime_Remain|SSD_Life_Left|Remaining_Lifetime_Perc|Available_Reservd_Space"}
+            * on (instance, device) group_left (serial_number, model_name)
+              (0 * topk by (instance, device) (1, timestamp(smartctl_device)) + 1)) < 20
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} {{ $labels.model_name }} ({{ $labels.serial_number }}): SSD life or spare area at {{ $value }} of 100"
 
       - alert: SmartHealthFailed
-        expr: smartctl_device_smart_status != 1
+        expr: |
+          min by (instance, serial_number, model_name) (smartctl_device_smart_status
+            * on (instance, device) group_left (serial_number, model_name)
+              (0 * topk by (instance, device) (1, timestamp(smartctl_device)) + 1)) != 1
         for: 5m
         labels:
           severity: critical
         annotations:
-          summary: "SMART health FAILED on {{ $labels.instance }} device {{ $labels.device }}"
+          summary: "SMART health FAILED on {{ $labels.instance }}: {{ $labels.model_name }} ({{ $labels.serial_number }})"
+
+  # the UPSes, from NUT on the host their USB goes to (ups-metrics, every 30 s)
+  - name: ups
+    rules:
+      # mains gone: the shutdowns follow on their own (NUT); this says why hosts go away
+      - alert: UPSOnBattery
+        expr: ups_on_battery == 1
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "UPS {{ $labels.ups }} ({{ $labels.instance }}) is on battery: mains power is out"
+
+      - alert: UPSLowBattery
+        expr: ups_low_battery == 1
+        labels:
+          severity: critical
+        annotations:
+          summary: "UPS {{ $labels.ups }} ({{ $labels.instance }}) signals low battery: its hosts are shutting down"
+
+      # NUT can't read the UPS (USB or driver): an outage would end in a hard power-off
+      - alert: UPSNotAnswering
+        expr: ups_up == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "UPS {{ $labels.ups }}: NUT on {{ $labels.instance }} gets no data from it (USB cable, driver): no clean shutdown in an outage"
+
+      # a UPS that was there yesterday and isn't listed now (upsd stopped, its config changed)
+      - alert: UPSGone
+        expr: |
+          max by (instance, ups) (max_over_time(ups_up[1d])) unless max by (instance, ups) (ups_up)
+          and on(instance) max by (instance) (ups_metrics_last_run_timestamp)
+        labels:
+          severity: warning
+        annotations:
+          summary: "UPS {{ $labels.ups }} is no longer listed by NUT on {{ $labels.instance }} (upsd stopped?): no clean shutdown in an outage"
+
+      - alert: UPSReplaceBattery
+        expr: ups_replace_battery == 1
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "UPS {{ $labels.ups }} ({{ $labels.instance }}) asks for a new battery"
+
+      - alert: UPSMetricsStale
+        expr: time() - max by (instance) (ups_metrics_last_run_timestamp) > 300 and on(instance) count by (instance) (ups_up)
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: the UPS check hasn't run for 5 minutes (ups-metrics.timer)"
 
   # memory (EDAC: ECC / IB-ECC) and ZFS pools, pushed by Alloy from the Proxmox hosts
   - name: hardware
@@ -401,15 +511,17 @@ groups:
         annotations:
           summary: "{{ $labels.dataset }} on {{ $labels.instance }}: no sanoid snapshot for {{ $value | humanizeDuration }}"
 
-      # a guest that exists (pve-exporter lists it) and has backups, but none in over a day
+      # a guest that exists (pve-exporter lists it) and has backups, but none in over a day; once per
+      # guest: every host lists a shared PBS datastore's backups, so the newest across all hosts
       - alert: BackupStale
         expr: |
-          (time() - max by (instance, vmid) (pve_backup_newest_timestamp) > 26 * 3600)
-            and on (vmid) label_replace(max by (id) (pve_guest_info), "vmid", "$1", "id", ".*/([0-9]+)")
+          (time() - max by (vmid) (pve_backup_newest_timestamp) > 26 * 3600)
+            * on (vmid) group_left (name, node)
+              (0 * label_replace(max by (id, name, node) (pve_guest_info), "vmid", "$1", "id", ".*/([0-9]+)") + 1)
         labels:
           severity: warning
         annotations:
-          summary: "guest {{ $labels.vmid }} (backed up from {{ $labels.instance }}): no backup for {{ $value | humanizeDuration }}"
+          summary: "guest {{ $labels.vmid }} ({{ $labels.name }} on {{ $labels.node }}): no backup for {{ $value | humanizeDuration }}"
 
       - alert: BackupAgeMetricsStale
         expr: time() - max by (instance) (backup_age_metrics_last_run_timestamp) > 3 * 3600

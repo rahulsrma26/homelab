@@ -81,6 +81,10 @@ def step(old, new):
     return 'patch'
 
 
+# why an auto service's update waits for you, by step()
+WHY = {'major': 'a major update', 'other': 'a tag change that is not a version step (e.g. a new variant)'}
+
+
 def low_risk(changes, groups):
     """Renovate's version-only PR merged without you? auto services: patch or minor (or a digest
     of the same tag); prepared: any step (you deploy them); byhand or unlisted: never.
@@ -90,7 +94,7 @@ def low_risk(changes, groups):
         g = group_of.get(svc, 'byhand')
         st = step(old, new)
         if g == 'byhand': return False, f'{svc} is by hand'
-        if g == 'auto' and st not in ('patch', 'minor', 'digest'): return False, f'{svc}: a {st} step of an auto service needs you'
+        if g == 'auto' and st not in ('patch', 'minor', 'digest'): return False, f'{svc}: {WHY[st]} of an auto service needs you'
     return True, ''
 
 

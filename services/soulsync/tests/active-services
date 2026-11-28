@@ -1,0 +1,3 @@
+# validate.py: with .env.example's defaults, + must be an active service, - must not
++slskd-vpn
+-slskd

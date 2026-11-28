@@ -6,7 +6,8 @@
     ":disableDependencyDashboard"
   ],
   "enabledManagers": [
-    "custom.regex"
+    "custom.regex",
+    "dockerfile"
   ],
   "customManagers": [
     {
@@ -34,6 +35,12 @@
       "autoReplaceStringTemplate": "image: {{{depType}}}{{{depName}}}:{{{newValue}}}@{{{newDigest}}}"
     }
   ],
+  "dockerfile": {
+    "description": "base images: FROM name:tag@sha256:\u2026 in the services' Dockerfiles (the lint keeps every one pinned); tests' Dockerfiles stay out",
+    "managerFilePatterns": [
+      "/^services/.+/Dockerfile$/"
+    ]
+  },
   "schedule": [
     "* 0-6 * * 1"
   ],
@@ -69,7 +76,35 @@
       "groupName": "routine updates",
       "addLabels": [
         "routine"
+      ],
+      "matchManagers": [
+        "custom.regex"
       ]
+    },
+    {
+      "description": "base images (Dockerfile FROM): digests only, one PR on the 1st of the month; waits for you (you rebuild those images; the gatekeeper merges image-line changes only)",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "groupName": "base images",
+      "schedule": [
+        "* 0-6 1 * *"
+      ],
+      "addLabels": [
+        "base-images"
+      ]
+    },
+    {
+      "description": "base images: a new tag (python 3.11 \u2192 3.12) is a change to the service, made by hand",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchUpdateTypes": [
+        "major",
+        "minor",
+        "patch"
+      ],
+      "enabled": false
     },
     {
       "description": "prepared (you deploy it): its own PR, one item in the maintenance queue",
@@ -198,6 +233,13 @@
         "codeberg.org/forgejo/forgejo"
       ],
       "allowedVersions": "<16"
+    },
+    {
+      "description": "Vane: the slim image (no SearXNG inside) is tagged slim-v<version>",
+      "matchDepNames": [
+        "docker.io/itzcrazykns1337/vane"
+      ],
+      "versioning": "regex:^slim-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
     }
   ]
 }

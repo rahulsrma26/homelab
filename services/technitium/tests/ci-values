@@ -1,0 +1,2 @@
+# CI's test install (tests/ci/smoke.sh): port 53 may be taken by the runner's own resolver
+DNS_PORT=1053

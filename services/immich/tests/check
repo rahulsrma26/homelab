@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+# Verify the seeded data after the upgrade: the login (the database), the photo's original byte for
+# byte (the library), the album and what's in it.
+import json, sys
+sys.path.insert(0, __file__.rsplit('/', 1)[0]); from _api import *
+wait_ready()
+s = json.load(open(STATE))
+h = token(s['password'])
+original = call(f"/assets/{s['asset']}/original", headers=h, raw=True)
+assert original == png(1), f'the photo: {len(original)} bytes, not the uploaded ones'
+album = call(f"/albums/{s['album']}", headers=h)
+assert album['albumName'] == 'labseed quokka', f"album: {album.get('albumName')}"
+assert [a['id'] for a in album.get('assets', [])] == [s['asset']] or album.get('assetCount') == 1, f'album assets: {album}'
+print('check: the login, the photo byte for byte, the album')

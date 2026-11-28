@@ -2,7 +2,7 @@ global:
   resolve_timeout: 5m
 
 # Three levels, two Telegram chats:
-#   critical (host down, pool degraded, disk failing or full, uncorrectable ECC): the loud
+#   critical (host down for 15 min, pool degraded, disk failing or full, uncorrectable ECC): the loud
 #     chat (TELEGRAM_BOT_TOKEN/CHAT_ID) at once, then every 6 h while it lasts
 #   warning (strong signals to act on within a day: a failed service, a restart loop, drive
 #     wear, a write surge, logs flooding): the quiet chat (TELEGRAM_MANAGER_*) at once, then
@@ -60,6 +60,8 @@ inhibit_rules:
     target_matchers: ['alertname = DiskSpaceLow']
     equal: ['instance', 'mountpoint']
 
+# Markdown: _ * ` [ in a value (a disk model like INTEL_SSDSC2KB019T8, smartctl_exporter) are
+# escaped, else Telegram refuses the whole message ("can't parse entities") and the alert is lost
 receivers:
   - name: 'critical'
     telegram_configs:
@@ -67,9 +69,9 @@ receivers:
         chat_id: ${TELEGRAM_CHAT_ID}
         message: |
           {{ range .Alerts }}
-          *{{ .Status | toUpper }}* {{ .Labels.alertname }}
-          Instance: {{ .Labels.instance }}
-          {{ .Annotations.summary }}
+          *{{ .Status | toUpper }}* {{ .Labels.alertname | reReplaceAll "([_*`\\[])" "\\$1" }}
+          Instance: {{ .Labels.instance | reReplaceAll "([_*`\\[])" "\\$1" }}
+          {{ .Annotations.summary | reReplaceAll "([_*`\\[])" "\\$1" }}
           {{ end }}
         parse_mode: Markdown
   - name: 'manager'
@@ -78,8 +80,8 @@ receivers:
         chat_id: ${TELEGRAM_MANAGER_CHAT_ID}
         message: |
           {{ range .Alerts }}
-          *{{ .Status | toUpper }}* {{ .Labels.alertname }}
-          Instance: {{ .Labels.instance }}
-          {{ .Annotations.summary }}
+          *{{ .Status | toUpper }}* {{ .Labels.alertname | reReplaceAll "([_*`\\[])" "\\$1" }}
+          Instance: {{ .Labels.instance | reReplaceAll "([_*`\\[])" "\\$1" }}
+          {{ .Annotations.summary | reReplaceAll "([_*`\\[])" "\\$1" }}
           {{ end }}
         parse_mode: Markdown

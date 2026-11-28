@@ -4,6 +4,7 @@ services:
     build: .
     image: capy-flash:local
     container_name: capy-flash-model
+    user: "${PUID:-1000}:${PGID:-1000}"
     restart: "no"
     entrypoint: ["sh", "-c"]
     command:
@@ -21,6 +22,7 @@ services:
     build: .
     image: capy-flash:local
     container_name: capy-flash
+    user: "${PUID:-1000}:${PGID:-1000}"
     restart: unless-stopped
     depends_on:
       capy-flash-model:

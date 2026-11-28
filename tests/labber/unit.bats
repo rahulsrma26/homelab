@@ -292,7 +292,7 @@ EOF
     docker() {
         case "$*" in
             *--filter*) printf '%s\n' '0.0.0.0:8008->8008/tcp, [::]:8008->8008/tcp, 0.0.0.0:8888-8889->8888-8889/tcp, [::]:8888-8889->8888-8889/tcp' ;;
-            *) printf '%s\n' 'ss|soulsync|0.0.0.0:8008->8008/tcp, 0.0.0.0:8888-8889->8888-8889/tcp' \
+            *) printf '%s\n' 'ss|ss-web|0.0.0.0:8008->8008/tcp, 0.0.0.0:8888-8889->8888-8889/tcp' \
                              'other|other-1|0.0.0.0:7000-7002->7000-7002/tcp, 9000/tcp' ;;
         esac
     }
@@ -1418,6 +1418,17 @@ JSON
     awk() { if [[ "$*" == *"/etc/fstab"* ]]; then command awk "${@:1:$#-1}" "$T/etc/fstab"; else command awk "$@"; fi; }
     run disk_candidates_here
     [[ "$output" != *"/dev/vda3"* && "$output" == *"/dev/vdb"* ]]
+}
+
+@test "labber disks in an LXC: the host hint only while nothing is mounted, never a fixed mp0" {
+    GEN_DIR=/opt/generated; detect_virt() { echo lxc; }
+    findmnt() { echo "/dev/loop3 ext4 32G"; }; generated_mounted() { return 0; }
+    run do_disks
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"is mounted"* && "$output" != *"pct set"* ]]
+    generated_mounted() { return 1; }
+    run do_disks
+    [[ "$output" == *"pct set <CTID> -mp<N> "* && "$output" != *"-mp0"* ]]
 }
 
 @test "uninstall's generated folder: under services/, never Docker's containerd/" {

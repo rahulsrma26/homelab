@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+# Put known test data in through Forgejo's API: a test admin, a private repo with a file and an issue.
+import base64, sys
+sys.path.insert(0, __file__.rsplit('/', 1)[0]); from _api import call, wait_ready, USER
+wait_ready()
+call('/user/repos', {'name': 'labseed', 'private': True, 'auto_init': True, 'default_branch': 'main'})
+call(f'/repos/{USER}/labseed/contents/seed.txt', {'content': base64.b64encode(b'labseed quokka\n').decode(),
+                                                  'message': 'labseed: a file', 'branch': 'main'})
+call(f'/repos/{USER}/labseed/issues', {'title': 'labseed pangolin', 'body': 'test data'})
+print('seed: a private repo with a file and an issue')

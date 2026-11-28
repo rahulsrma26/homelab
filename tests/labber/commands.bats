@@ -223,6 +223,34 @@ web_running() { [ "$(docker inspect -f '{{.State.Running}}' "$SVC-web-1" 2>/dev/
     sudo -n rm -f "$SVC_DIR/data/www/marker"
 }
 
+@test "update: a digest-pinned image the service ran before goes, unless a container still uses it" {
+    repo="${LABBER_REPO#file://}"
+    docker pull -q busybox:1.36 >/dev/null; docker pull -q busybox:1.35 >/dev/null
+    d36=$(docker image inspect -f '{{index .RepoDigests 0}}' busybox:1.36); d36=${d36#*@}
+    d35=$(docker image inspect -f '{{index .RepoDigests 0}}' busybox:1.35); d35=${d35#*@}
+    id36=$(docker image inspect -f '{{.Id}}' busybox:1.36)
+    id35=$(docker image inspect -f '{{.Id}}' busybox:1.35)
+    pin() {
+        sed -i "s|^    image: busybox:.*$|    image: busybox:$1|" "$repo/services/$SVC/docker-compose.yml"
+        git -C "$repo" -c user.name=labber-test -c user.email=labber-test@localhost commit -qam "fixture: busybox $1"
+    }
+    pin "1.36@$d36"; lbr "$SVC" update; [ "$status" -eq 0 ]
+    # another container still uses 1.36: it stays when the service moves on
+    docker create --name labber-test-keeper busybox:1.36 >/dev/null
+    pin "1.35@$d35"; lbr "$SVC" update; echo "$output"; [ "$status" -eq 0 ]
+    docker image inspect "$id36" >/dev/null
+    docker rm labber-test-keeper >/dev/null
+    # nothing uses 1.35 once the service is back on 1.36: it goes, with its name
+    pin "1.36@$d36"; lbr "$SVC" update; echo "$output"; [ "$status" -eq 0 ]
+    git -C "$repo" reset -q --hard HEAD~3
+    run docker image inspect "$id35"
+    [ "$status" -ne 0 ]
+    web_running
+    [ "$(docker inspect -f '{{.Image}}' "$SVC-web-1")" = "$id36" ]
+    lbr "$SVC" update                                     # back to the plain fixture
+    [ "$status" -eq 0 ]
+}
+
 @test "logs follows the service's logs" {
     run timeout 5 bash "$LABBER" "$SVC" logs < /dev/null
     [ "$status" -eq 124 ]    # still following when the timeout stopped it

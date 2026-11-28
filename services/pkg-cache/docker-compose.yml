@@ -35,7 +35,11 @@ services:
       - REGISTRY_PROXY_USERNAME=${DOCKER_HUB_USER:-}
       - REGISTRY_PROXY_PASSWORD=${DOCKER_HUB_TOKEN:-}
       - REGISTRY_STORAGE_DELETE_ENABLED=true
+      # no in-memory blob descriptor cache: it outlives a layer the expiry removed (pulls then fail
+      # with "short read ... got 0" until a restart); without it, an expired layer is fetched again
+      - REGISTRY_STORAGE_CACHE_BLOBDESCRIPTOR=
       - OTEL_TRACES_EXPORTER=none
+      - REGISTRY_LOG_LEVEL=info            # the image logs at debug (trace spans per request)
     healthcheck:
       test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:5000/v2/"]
       interval: 30s

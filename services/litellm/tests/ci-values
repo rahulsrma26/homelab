@@ -1,0 +1,5 @@
+# CI's test install (tests/ci/smoke.sh): a stand-in server for assistant-agent; capy-flash unreachable
+COMPOSE_FILE=docker-compose.yml:tests/compose.ci.yml
+ASSISTANT_API_BASE=http://litellm-mock-assistant:4000/v1
+ASSISTANT_EMBED_API_BASE=http://litellm-mock-assistant:4000/v1
+CAPY_API_BASE=http://127.0.0.1:9/v1

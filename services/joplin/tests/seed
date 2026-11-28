@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+# Put a known item into Joplin Server (as a sync client would), through its API.
+import sys
+sys.path.insert(0, __file__.rsplit('/', 1)[0]); from _api import request, session, wait_ready, ITEM, BODY
+wait_ready()
+h = session(); h['Content-Type'] = 'application/octet-stream'
+request(ITEM, BODY, 'PUT', h)
+print('seed: one item')

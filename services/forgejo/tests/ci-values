@@ -1,0 +1,2 @@
+# CI's test install (tests/ci/smoke.sh): local storage (no S3), plain http
+FORGEJO_SCHEME=http

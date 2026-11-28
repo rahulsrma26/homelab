@@ -7,11 +7,13 @@ proposed one) and read their notes. A later release that fixes something serious
 the gatekeeper doesn't merge; the next Renovate run proposes a newer version. A local model,
 if HOLD_CHECK_MODEL_URL is set and reachable, may add a hold; it can never remove one.
 Release notes are untrusted text: they only ever count as a reason to wait.
+Companion images (labber.yml images:, gatekeeper/companions.py): a follower of what the PR changes
+that no longer fits its leader (upstream's pin, the same release) holds it too.
 Usage: hold-check.py <diff file>   Standard library only; no secret needed.
 """
 import json, os, re, sys, urllib.request, urllib.error
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'gatekeeper'))
-import registry, rules  # noqa: E402
+import companions, registry, rules  # noqa: E402
 
 SERIOUS = re.compile(r'\b(security|CVE-\d{4}-\d+|vulnerab\w*|regression\w*|revert\w*|hotfix\w*|data[- ]loss|corrupt\w*|crash\w*)\b', re.I)
 
@@ -19,10 +21,10 @@ def http_json(url, headers=None):
     req = urllib.request.Request(url, headers=dict({'Accept': 'application/json', 'User-Agent': 'hold-check'}, **(headers or {})))
     with urllib.request.urlopen(req, timeout=20) as r: return json.load(r), r.headers
 
-def source_repo(ref):
-    """The image's OCI source label → owner/repo on GitHub (None if it has none)."""
-    reg, repo, tag = registry.split(ref)
-    url = f'https://{reg}/v2/{repo}/manifests/{tag}'
+def image_labels(name, ref):
+    """An image's OCI labels (its amd64 build); ref is a tag or a digest."""
+    reg, repo, _ = registry.split(name + ':x')
+    url = f'https://{reg}/v2/{repo}/manifests/{ref}'
     def get(u, accept, tok=None):
         h = {'Accept': accept}
         if tok: h['Authorization'] = 'Bearer ' + tok
@@ -40,10 +42,48 @@ def source_repo(ref):
         pick = next((x for x in m['manifests'] if x.get('platform', {}).get('architecture') == 'amd64'), m['manifests'][0])
         m = get(f'https://{reg}/v2/{repo}/manifests/{pick["digest"]}', acc, tok)
     cfg = get(f'https://{reg}/v2/{repo}/blobs/{m["config"]["digest"]}', 'application/json', tok)
-    src = (cfg.get('config') or {}).get('Labels', {}) or {}
-    src = src.get('org.opencontainers.image.source', '')
+    return (cfg.get('config') or {}).get('Labels', {}) or {}
+
+def source_repo(ref):
+    """The image's OCI source label → owner/repo on GitHub (None if it has none)."""
+    name, tag = ref.rsplit(':', 1)
+    src = image_labels(name, tag).get('org.opencontainers.image.source', '')
     mm = re.match(r'https?://github\.com/([^/]+/[^/#?]+?)(?:\.git)?/?$', src)
     return mm.group(1) if mm else None
+
+def upstream_file(repo, ref, path):
+    """A file of a GitHub repo at a commit or tag; None if it isn't there."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f'https://raw.githubusercontent.com/{repo}/{ref}/{path}',
+                                                           headers={'User-Agent': 'hold-check'}), timeout=20) as r:
+            return r.read().decode('utf-8', 'replace')
+    except urllib.error.HTTPError as e:
+        if e.code == 404: return None
+        raise
+
+def companion_holds(changes, root='.'):
+    """labber.yml images: the followers of what this PR changes, checked against their leader.
+    Returns (holds, notes)."""
+    holds, notes = [], []
+    by_svc = {}
+    for svc, img, old, new in changes:
+        var = img.rsplit('{', 1)[-1].rstrip('}')
+        by_svc.setdefault(svc, {})[var] = rules.step(old, new)
+    for svc, steps in sorted(by_svc.items()):
+        d = os.path.join(root, 'services', svc)
+        y = os.path.join(d, 'labber.yml')
+        if not os.path.isfile(y): continue
+        try: images = companions.read_images(companions.read(y))
+        except ValueError as e: holds.append(f'{svc}: labber.yml images: {e}'); continue
+        if not images: continue
+        texts = companions.compose_texts(d)
+        def labels(name, ref):
+            try: return image_labels(name, ref)
+            except Exception as e:
+                notes.append(f'{svc}: {name} labels unavailable ({e})'); return {}
+        h, n = companions.check(images, companions.compose_images(texts), set(steps), steps, labels, upstream_file)
+        holds += [f'{svc}: {x}' for x in h]; notes += [f'{svc}: {x}' for x in n]
+    return holds, notes
 
 def vtuple(tag):
     return tuple(int(x) for x in re.findall(r'\d+', tag))
@@ -102,6 +142,10 @@ def main():
             hold.append(f'{ref}: later {names} ({gh}): ' + ', '.join(hits + ([f'model: {verdict}'] if verdict else [])))
         else:
             print(f'{ref}: later {names}: features only' + (f' (model: {verdict})' if verdict else ''))
+    try: ch, cn = companion_holds(changes)
+    except Exception as e: ch, cn = [f'companion check failed ({e}): waiting'], []
+    for n in cn: print('companions: ' + n)
+    hold += ch
     for h in hold: print('HOLD ' + h)
     return 1 if hold else 0
 

@@ -19,7 +19,7 @@ names). Prometheus turns it into a target list when it starts, so prometheus.yml
 everywhere and `labber monitoring update` never touches your hosts. A change in .env needs
 docker compose up -d prometheus (a recreate). TRAEFIK_METRICS works the same way: Traefik's
 metrics port (host:8082), for the certificate-expiry alerts (warning under 20 days, critical
-under 5: Let's Encrypt renews 30 days ahead).
+under 5: Let's Encrypt renews 30 days ahead) and the Web services dashboard.
 
 InfluxDB's data: INFLUXDB_DATA in .env, a folder (a bind mount: e.g. on a dataset that is
 snapshotted and replicated), or empty for the named volume influxdb-data. Moving existing data
@@ -57,7 +57,7 @@ Before deployment:
 After deployment:
   Run utils/install-exporters.sh on each Proxmox host to install Alloy + smartctl_exporter,
   and an hourly backup-age-metrics timer: each dataset's newest sanoid snapshot and each
-  guest's newest backup on a PBS storage (for SnapshotsStale / BackupStale).
+  guest's newest unprotected backup on a PBS storage (for SnapshotsStale / BackupStale).
   LXCs/VMs: `labber setup` installs Alloy with the same layout (job "guest-node-exporters",
   label kind=lxc|vm) plus a health check that exports labber_reboot_required,
   labber_restart_required_services and labber_security_updates_pending.
@@ -82,15 +82,18 @@ Alerts to Telegram (config/alertmanager/alertmanager.yml), two chats, three leve
   that the host is forgotten: automatic expiry does not establish recovery.
 
 Alerts (config/prometheus/alert.rules.yml, tested by tests/monitoring/run.sh):
-  HostDown             a target Prometheus scrapes is down (not Traefik's metrics: see below)
+  HostDown             a target Prometheus scrapes is down (not Traefik's metrics: see below):
+                       a warning at once, critical after 15 min (longer than a reboot)
   HostNotReporting     a host/guest that pushes via Alloy stopped sending metrics; when a Proxmox
                        host goes silent, only the host alerts, not each of its guests (matched by
-                       name: a guest's Proxmox name must equal its hostname)
+                       name: a guest's Proxmox name must equal its hostname); a warning at once,
+                       critical after 15 min without metrics
   SystemdUnitFailed    a systemd service is failed for 15 min
   RebootRequired       newer kernel or NVIDIA driver installed for over a day
   ServicesNeedRestart  services on outdated libraries for over a day
   SnapshotsStale       a dataset's newest sanoid snapshot is over 26 h old
-  BackupStale          an existing guest's newest PBS backup is over 26 h old (deleted guests: never)
+  BackupStale          an existing guest's newest PBS backup is over 26 h old (deleted guests and
+                       guests with only protected, i.e. hand-kept, backups: never)
   CertificateExpiresSoon  Traefik's certificate under 20 days (VerySoon, critical: under 5)
   CertMetricsUnreachable  Traefik's metrics port can't be read for 15 min (warning: expiry unchecked)
   ReleaseFeedBehind    a guest stays on an older release record than the gatekeeper's for 2 h
@@ -101,7 +104,8 @@ Alerts (config/prometheus/alert.rules.yml, tested by tests/monitoring/run.sh):
   DiskSpaceCritical    over 90% (critical)
   DiskWritesSurge      a physical disk on a Proxmox host wrote over 3× its usual day (the previous
                        7 days' average) and over 50 GB in 24 h (warning): a runaway process wearing
-                       out an SSD; guests' virtual disks are left out. Followed by serial, so
+                       out an SSD; guests' virtual disks are left out, and USB-attached disks
+                       (downloads, scratch: their writes come and go). Followed by serial, so
                        disks swapping names (nvme0n1 ↔ nvme1n1) at a reboot don't count
   DiskSpaceFull        over 95% (critical); only the highest of the three is sent
   DiskFillingFast      over half full and, at the last 6 h's rate, full within a day (critical)
@@ -130,6 +134,12 @@ Log caps, so one host can't flood Loki or fill its disk:
   4. the alerts      above (warnings, in the quiet chat at once)
 
 Dashboards (Grafana → Homelab folder, provisioned from config/grafana/provisioning/dashboards):
+  Overview     one screen: alerts firing, hosts and guests down, unhealthy services, mains
+               power, backup and snapshot age, pools, SMART, upkeep; each tile links to the
+               details; the alerts firing now, over time, and the noisiest of the past week;
+               a table linking every other dashboard. Grafana's home page
+  Web services requests, errors (5xx, 4xx) and response times per service through Traefik;
+               certificates and days left (needs TRAEFIK_METRICS)
   Guests       every VM/LXC set up by labber: uptime, CPU, memory, disk, failed services, reboot, updates
   Containers   per-container CPU, memory, network, restarts, OOM kills; service updates
   Logs         journal + container logs from all machines, filter by host/source/text

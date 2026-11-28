@@ -117,15 +117,21 @@ def checks(repo, root, only):
                 assert not services["prometheus"].get("ports") and not services["loki"].get("ports"), "only push-gate publishes 9090/3100"
                 assert {p["published"] for p in services["push-gate"]["ports"]} == {"9090", "3100"}
                 assert services["grafana"]["environment"]["INFLUXDB_ADMIN_TOKEN"]
-            if directory.name == "soulsync":
+            # tests/active-services: with .env.example's defaults, "+name" must be an active service
+            # (its profile on), "-name" must not (an inactive profile isn't waited for by health checks)
+            expected = directory / "tests" / "active-services"
+            if expected.is_file():
                 active = run(args + ["config", "--services"], env=environment).splitlines()
-                assert "slskd" not in active, "inactive profiles must not be expected by health checks"
-                assert "slskd-vpn" in active
+                for line in expected.read_text().splitlines():
+                    line = line.split("#", 1)[0].strip()
+                    if line:
+                        assert line[0] in "+-", f"{expected}: {line!r} needs + or -"
+                        assert (line[1:] in active) == (line[0] == "+"), f"{directory.name}: {line[1:]} should{'' if line[0] == '+' else ' not'} be active"
             if directory.name == "frigate":
                 targets = {port["target"] for port in config["services"]["frigate"].get("ports", [])}
                 assert 5000 not in targets, "Frigate's unauthenticated API must stay private"
                 assert 8971 in targets, "Home Assistant needs Frigate's authenticated API"
-    print(f"ok   {count} Compose configurations, monitoring/Frigate boundaries and active profiles")
+    print(f"ok   {count} Compose configurations, monitoring/Frigate boundaries and active profiles (tests/active-services)")
     if want("authelia"):
         check_authelia(configurations, root, environment)
     if want("forgejo"):

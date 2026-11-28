@@ -43,7 +43,7 @@ Full guide: [labber/README.md](labber/README.md).
 |---|---|
 | Access & security | Authelia + LLDAP (SSO), Vaultwarden, Traefik (LAN reverse proxy, or the public entry via Cloudflare Tunnel) |
 | Monitoring | Prometheus, Grafana, Loki, Alertmanager (→ Telegram), InfluxDB, pve-exporter; Uptime Kuma (separate) |
-| Media & files | Jellyfin, Immich, Immich public proxy, Navidrome, SoulSync (+ slskd), FileBrowser Quantum, MeTube |
+| Media & files | Jellyfin, Immich, Immich public proxy, Navidrome, FileBrowser Quantum, MeTube |
 | Documents | Paperless-ngx, Paperless-GPT |
 | AI | llama.cpp (CUDA), LibreChat, voice assistant agent |
 | Cameras | Frigate |

@@ -1,0 +1,25 @@
+# Vane (formerly Perplexica) — AI answering engine: searches through SearXNG, answers with sources.
+# Its settings and chat history are ./data; uploaded files go to ./uploads. No login of its own.
+services:
+  vane:
+    image: docker.io/itzcrazykns1337/vane:${VANE_VERSION:-slim-v1.12.2@sha256:d2878cf9c91962aa3fc053b59bc9b89adcbdcaeb7ee36b54906e853464b2c190}
+    container_name: vane
+    restart: unless-stopped
+    environment:
+      # listen on every address (Next.js takes HOSTNAME: else only the container's name, not localhost)
+      - HOSTNAME=0.0.0.0
+      # read at the first start only; later changes are made in Settings
+      - SEARXNG_API_URL=${SEARXNG_API_URL}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      - ./data:/home/vane/data
+      - ./uploads:/home/vane/uploads
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s

@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# gpu-switch: a Proxmox hookscript for VMs that take turns on the same passed-through GPUs.
+# One main VM normally holds the GPUs; spare VMs (gaming, a test copy) borrow them now and then.
+#   - starting a spare shuts the main VM down first (a forced stop if it doesn't shut down in
+#     time), and refuses while another spare runs
+#   - when the spare stops, the main VM starts again (only if it was running before, and not
+#     while the host itself is shutting down)
+#   - starting the main VM is refused while a spare holds the GPUs
+#   - while the main VM is parked, a metric says so (gpu_switch_parked, for the monitoring's
+#     textfile collector), so its "not reporting" alert stays quiet
+# Config: /etc/gpu-switch.conf (MAIN, SPARES, SHUTDOWN_TIMEOUT), written by install.sh.
+# Proxmox calls it as: gpu-switch <vmid> <pre-start|post-start|pre-stop|post-stop>
+set -uo pipefail
+
+vmid="${1:-}" phase="${2:-}"
+conf="${GPU_SWITCH_CONF:-/etc/gpu-switch.conf}"
+state="${GPU_SWITCH_STATE:-/run/gpu-switch}"
+textfile="${GPU_SWITCH_TEXTFILE:-/var/lib/node-textfile}"
+MAIN="" SPARES="" SHUTDOWN_TIMEOUT=180
+# shellcheck source=/dev/null
+[[ -r "$conf" ]] && . "$conf"
+[[ -n "$MAIN" && -n "$SPARES" && -n "$vmid" ]] || exit 0      # not configured: no effect
+
+log() { echo "gpu-switch: $*"; logger -t gpu-switch -- "$*" 2>/dev/null || true; }
+running() { qm status "$1" 2>/dev/null | grep -qx 'status: running'; }
+is_spare() { [[ " $SPARES " == *" $1 "* ]]; }
+name_of() { qm config "$1" 2>/dev/null | sed -n 's/^name: //p'; }
+
+parked() {   # parked <spare vmid> | parked off: the metric for the monitoring
+    [[ -d "$textfile" ]] || return 0
+    local f="$textfile/gpu-switch.prom"
+    if [[ "$1" == off ]]; then rm -f "$f"; return 0; fi
+    {
+        echo "# HELP gpu_switch_parked 1 while the main GPU VM is shut down for a spare VM on its GPUs"
+        echo "# TYPE gpu_switch_parked gauge"
+        echo "gpu_switch_parked{vmid=\"$MAIN\",name=\"$(name_of "$MAIN")\",spare=\"$1\"} 1"
+    } > "$f.tmp" && mv -f "$f.tmp" "$f"
+}
+
+case "$phase" in
+pre-start)
+    if is_spare "$vmid"; then
+        for other in $SPARES; do
+            if [[ "$other" != "$vmid" ]] && running "$other"; then
+                log "refused: spare VM $other ($(name_of "$other")) holds the GPUs; stop it first"; exit 1
+            fi
+        done
+        mkdir -p "$state"
+        parked "$vmid"
+        if running "$MAIN"; then
+            touch "$state/restart-main"
+            log "VM $vmid starts: shutting down the main VM $MAIN ($(name_of "$MAIN")), up to ${SHUTDOWN_TIMEOUT}s"
+            if ! qm shutdown "$MAIN" --timeout "$SHUTDOWN_TIMEOUT" >/dev/null 2>&1; then
+                log "the main VM didn't shut down in ${SHUTDOWN_TIMEOUT}s: stopping it"
+                qm stop "$MAIN" >/dev/null 2>&1
+            fi
+            for _ in $(seq 30); do running "$MAIN" || break; sleep 2; done
+            if running "$MAIN"; then
+                log "refused: the main VM $MAIN is still running"; rm -f "$state/restart-main"; parked off; exit 1
+            fi
+        fi
+    elif [[ "$vmid" == "$MAIN" ]]; then
+        for s in $SPARES; do
+            if running "$s"; then log "refused: spare VM $s ($(name_of "$s")) holds the GPUs; stop it first"; exit 1; fi
+        done
+    fi
+    ;;
+post-stop)
+    if is_spare "$vmid"; then
+        parked off
+        if [[ -e "$state/restart-main" ]]; then
+            rm -f "$state/restart-main"
+            if [[ "$(systemctl is-system-running 2>/dev/null)" == stopping ]]; then
+                log "VM $vmid stopped while the host shuts down: the main VM stays off"
+            else
+                # started apart from this hook (the spare's stop task is still finishing)
+                log "VM $vmid stopped: starting the main VM $MAIN ($(name_of "$MAIN")) again"
+                systemd-run --quiet --no-block --collect --unit "gpu-switch-start-$MAIN-$(date +%s)" \
+                    --on-active=5 /usr/sbin/qm start "$MAIN" || log "couldn't schedule the main VM's start"
+            fi
+        fi
+    fi
+    ;;
+esac
+exit 0

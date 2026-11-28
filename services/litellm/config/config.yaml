@@ -1,0 +1,47 @@
+# LiteLLM — one OpenAI-compatible endpoint for the local LLM servers.
+# Clients ask for a model_name below; LiteLLM sends the request to its server.
+# Values written os.environ/NAME come from .env. Add a server: a model_list entry and its .env lines.
+model_list:
+  # assistant-agent's chat model (llama.cpp: serves one model, whatever name is asked for)
+  - model_name: assistant
+    litellm_params:
+      model: openai/assistant
+      api_base: os.environ/ASSISTANT_API_BASE
+      api_key: none
+
+  # assistant-agent's embedding server (embeddings=embeddinggemma-2 there)
+  - model_name: embeddings
+    litellm_params:
+      model: openai/embeddings
+      api_base: os.environ/ASSISTANT_EMBED_API_BASE
+      api_key: none
+    model_info:
+      mode: embedding
+
+  # capy-flash (its model id must match the server's MODEL_ID)
+  - model_name: capy-flash
+    litellm_params:
+      model: os.environ/CAPY_MODEL
+      api_base: os.environ/CAPY_API_BASE
+      api_key: os.environ/CAPY_API_KEY
+
+litellm_settings:
+  # settings a local server doesn't know are dropped, not refused
+  drop_params: true
+  request_timeout: 600
+
+router_settings:
+  # default: what clients ask for when they don't pick a model — capy-flash, else assistant
+  model_group_alias:
+    default: capy-flash
+  # a server that fails is skipped for a minute; capy-flash falls back to assistant while it's away
+  allowed_fails: 1
+  cooldown_time: 60
+  num_retries: 1
+  # fallbacks go by the name asked for: the alias needs its own
+  fallbacks:
+    - capy-flash: [assistant]
+    - default: [assistant]
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+# Verify after the upgrade: both seeded routes still there and answering (labber kept ./dynamic's
+# new file and the edit to routes.yml).
+import ssl, sys, time, urllib.request
+def get(host):
+    req = urllib.request.Request('https://127.0.0.1/ping', headers={'Host': host})
+    with urllib.request.urlopen(req, timeout=10, context=ssl._create_unverified_context()) as r:
+        return r.read().decode()
+assert 'labseed-edit' in open('dynamic/routes.yml').read(), 'the edit to routes.yml is gone'
+for host in ('labseed-file.test', 'labseed-edit.test'):
+    for _ in range(30):
+        try:
+            if get(host).strip() == 'OK': break
+        except Exception: pass
+        time.sleep(2)
+    else: raise SystemExit(f'{host}: no answer after the upgrade')
+print('check: both routes kept and answering')

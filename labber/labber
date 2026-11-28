@@ -5,7 +5,7 @@
 # shellcheck disable=SC2064
 set -euo pipefail
 
-VERSION="5.0.20"
+VERSION="5.0.22"
 # Supported source settings: --source/--ref, LABBER_SOURCE/LABBER_REF, or the
 # host's source.conf (in that order). LABBER_REPO/URL remain test transport hooks.
 REPO="${LABBER_REPO:-https://github.com/rahulsrma26/homelab.git}"
@@ -726,6 +726,24 @@ unpin_images() {
     return 0
 }
 
+# After a good update: remove the images the service ran before that no container (of any
+# service, running or stopped) uses now. Pinned by digest, they keep their names
+# (image:tag, image@sha256:…), so a prune of dangling images leaves them, a set per update.
+drop_replaced_images() {
+    local ref id used r
+    used=$(docker ps -aq | xargs -r docker inspect -f '{{.Image}}' 2>/dev/null) || return 0
+    while IFS=$'\t' read -r ref id; do
+        [[ -n "$id" ]] || continue
+        grep -qxF -- "$id" <<< "$used" && continue
+        # each name in turn (no -f: Docker still refuses an image a container uses)
+        while IFS= read -r r; do
+            [[ -n "$r" ]] && docker image rm "$r" >/dev/null 2>&1
+        done < <(docker image inspect -f '{{range .RepoTags}}{{println .}}{{end}}{{range .RepoDigests}}{{println .}}{{end}}' "$id" 2>/dev/null)
+        docker image rm "$id" >/dev/null 2>&1
+    done <<< "$1"
+    return 0
+}
+
 # put back the images (and, for an update, the files) a service ran before
 rollback_service() {
     local dir="$1" before="$2" files_bak="${3:-}" ref id
@@ -755,10 +773,11 @@ abort_refresh() {
 # running, then swap them over. If a pull or build fails the service stays up.
 #   - pull --ignore-buildable: images built from a local Dockerfile can't be pulled
 #   - build --pull: rebuild local images on a fresh base image
-#   - image prune: only dangling images — never touches other services' containers
+#   - after a good update: the images it ran before that no container uses, then a prune
+#     of dangling images — never touches an image any container uses
 # Then it waits for the new containers to come up healthy. If they don't, it offers
 # to roll back to the images (and, with $2, the files) the service ran before — the
-# old images are still there, untagged, until the prune that follows a good update.
+# old images are kept (labber-rollback tags) until that cleanup after a good update.
 # Returns 1 when the service isn't healthy at the end.
 compose_refresh() {
     local dir="$1" files_bak="${2:-}" before cfg prepared=1
@@ -809,6 +828,7 @@ compose_refresh() {
     if (cd "$dir" && docker compose down --remove-orphans && docker compose up -d) && wait_healthy "$dir"; then
         unpin_images "$before"
         [[ -z "$state_bak" ]] || state_drop "$state_bak"
+        drop_replaced_images "$before"
         docker image prune -f >/dev/null || warn "could not prune unused images"
         return 0
     fi
@@ -2708,7 +2728,10 @@ do_disks() {
     else
         info "$GEN_DIR is not a mount point"
     fi
-    [[ "$(detect_virt)" == lxc ]] && { info "an LXC: the disk comes from the Proxmox host (pct set <CTID> -mp0 <storage>:<GB>,mp=$GEN_DIR,backup=0)"; return 0; }
+    if [[ "$(detect_virt)" == lxc ]]; then
+        generated_mounted || info "an LXC: the disk comes from the Proxmox host (pct set <CTID> -mp<N> <storage>:<GB>,mp=$GEN_DIR,backup=0; N: a mount-point number the guest doesn't use yet)"
+        return 0
+    fi
     command -v jq &>/dev/null || die "needs jq (apt install jq)"
     local c=() line
     mapfile -t c < <(disk_candidates_here)
@@ -2777,7 +2800,7 @@ st_generated_run() {
     fi
     local host_cmd
     if [[ "$SETUP_VIRT" == lxc ]]; then
-        host_cmd="pct set <CTID> -mp0 <storage>:<GB>,mp=$GEN_DIR,backup=0   # then: labber setup again"
+        host_cmd="pct set <CTID> -mp<N> <storage>:<GB>,mp=$GEN_DIR,backup=0   # N: a mount-point number not used yet (pct config <CTID>); then: labber setup again"
         echo "  no disk at $GEN_DIR: images and generated files stay on the root disk (backed up)"
         if (( SETUP_YES )) || yesno "go on without one? (remembered; a disk added later is picked up)" y; then
             generated_none; SETUP_HOST_CMDS+=("$host_cmd"); return 0

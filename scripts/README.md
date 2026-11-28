@@ -14,6 +14,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/rahulsrma26/homelab/refs/hea
 | [`smbmgr/`](smbmgr/README.md) | any Debian machine or LXC | native Samba (SMB) plus `smbmgr`, a tool to add and remove shares for any folder, each with its own read-only and read-write users. Hardened (SMB3 + encryption, no NetBIOS/guests); security fixes via Debian's automatic updates |
 | [`nut/`](nut/README.md) | a Proxmox host or any Debian machine (e.g. an Orange Pi) | sets up NUT, so the machine shuts down cleanly on a power cut. Covers the UPS server, the clients on the same UPS, and monitor-only setups |
 | [`gpulimits/`](gpulimits/README.md) | any Linux machine or VM with NVIDIA GPUs (Debian/Ubuntu, Fedora) | NVIDIA power limits and per-card clock caps that survive reboots: `gpulimits set <gpu\|all> --power W --clock MHz`, applied at boot by a systemd unit |
+| [`gpu-switch/`](gpu-switch/README.md) | a Proxmox VE host with passed-through GPUs | VMs that take turns on the same GPUs: starting a spare VM shuts the main one down, stopping it starts the main one again; a second spare and the main VM refused meanwhile; the parked VM's alert stays quiet |
 | [`forgejo-runner/`](forgejo-runner/README.md) | a Debian machine with Docker (a CI VM) | a native Forgejo Actions runner: installs and updates the binary (checksum-verified), its own user and systemd unit; registers it (token typed hidden) |
 
 ## Adding a script

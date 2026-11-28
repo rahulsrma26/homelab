@@ -49,15 +49,15 @@ scrape_configs:
         regex: 'pve_ha_state'
         action: drop
 
-  # Traefik's metrics (TRAEFIK_METRICS in .env, host:port, comma-separated): only the
-  # certificates' expiry is kept, for CertificateExpiresSoon
+  # Traefik's metrics (TRAEFIK_METRICS in .env, host:port, comma-separated): the certificates'
+  # expiry and the per-service requests, sizes and response times (the Web services dashboard)
   - job_name: 'traefik'
-    scrape_interval: 5m
+    scrape_interval: 30s
     file_sd_configs:
       - files: ['/tmp/targets/traefik.yml']
     metric_relabel_configs:
       - source_labels: [__name__]
-        regex: 'traefik_tls_certs_not_after'
+        regex: 'traefik_tls_certs_not_after|traefik_service_(requests_total|requests_bytes_total|responses_bytes_total|request_duration_seconds_(bucket|sum|count))'
         action: keep
 
   # proxmox-node-exporters and proxmox-smartctl-exporters are pushed via

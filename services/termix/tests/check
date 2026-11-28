@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+# Verify after the upgrade: the user database kept (no first-run setup again, the admin logs in).
+import json, sys
+sys.path.insert(0, __file__.rsplit('/', 1)[0]); from _api import *
+wait_ready()
+assert call('/users/setup-required').get('setup_required') is False, 'Termix wants a first-run setup again: its users are gone'
+r = login('labseed', json.load(open(STATE))['password'])
+assert r.get('is_admin') is True, f'login: {r}'
+print('check: no setup again, the admin logs in')

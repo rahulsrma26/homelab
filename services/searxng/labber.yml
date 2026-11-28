@@ -1,0 +1,11 @@
+# What labber needs to know about this service (labber-design: labber.yml).
+#   images: which images go with another (the hold check, gatekeeper/companions.py); not listed: independent.
+#          follows: the compose service it goes with; upstream: the file in that app's repo that pins it
+#          (read at the commit our image was built from), match: major (default), minor or exact;
+#          same: true when released together; neither: its majors wait for you.
+images:
+  redis: {follows: searxng}
+  firecrawl-playwright: {follows: firecrawl}
+  firecrawl-redis: {follows: firecrawl}
+  firecrawl-rabbitmq: {follows: firecrawl}    # upstream pins 3-management; its image has no labels to check at our version
+  firecrawl-postgres: {follows: firecrawl}

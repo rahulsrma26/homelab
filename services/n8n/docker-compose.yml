@@ -1,6 +1,50 @@
 # n8n — workflow automation (events, digests, the agent's wake-ups). One container with SQLite in
 # N8N_DATA: workflows, credentials (encrypted with N8N_ENCRYPTION_KEY), execution history.
+# The daily report (README): n8n-init installs its workflow and credentials from .env before n8n
+# starts; report collects its facts (read-only) from Prometheus, Loki and Forgejo.
 services:
+  n8n-init:
+    image: n8nio/n8n:${N8N_VERSION:-2.46.6@sha256:8602f5dfacbe2c931eeafd010de0e68182310e9f309921e780ab69182e92b3ae}
+    container_name: n8n-init
+    restart: "no"
+    user: "${PUID:-1000}:${PGID:-1000}"
+    entrypoint: ["sh", "/init.sh"]
+    environment:
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      - N8N_DIAGNOSTICS_ENABLED=false
+      - TELEGRAM_MANAGER_BOT_TOKEN=${TELEGRAM_MANAGER_BOT_TOKEN:-}
+      - TELEGRAM_MANAGER_CHAT_ID=${TELEGRAM_MANAGER_CHAT_ID:-}
+      - TELEGRAM_API_URL=${TELEGRAM_API_URL:-https://api.telegram.org}
+      - REPORT_LLM_URL=${REPORT_LLM_URL:-}
+      - REPORT_LLM_MODEL=${REPORT_LLM_MODEL:-}
+      - REPORT_LLM_KEY=${REPORT_LLM_KEY:-}
+      - REPORT_HOUR_UTC=${REPORT_HOUR_UTC:-15}
+    volumes:
+      - type: bind
+        source: ${N8N_DATA}
+        target: /home/node/.n8n
+        bind:
+          create_host_path: false
+      - ./init.sh:/init.sh:ro
+      - ./workflows:/workflows:ro
+
+  report:
+    build: ./report
+    image: n8n-report:local
+    container_name: n8n-report
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      - PROMETHEUS_URL=${REPORT_PROMETHEUS_URL:-}
+      - LOKI_URL=${REPORT_LOKI_URL:-}
+      - FORGEJO_URL=${REPORT_FORGEJO_URL:-}
+      - FORGEJO_REPOS=${REPORT_FORGEJO_REPOS:-}
+      - TZ=${TZ:-Etc/UTC}
+    volumes:
+      - ${REPORT_DIR:-./reports}:/data/reports
+    expose:
+      - "8099"
+
   n8n:
     image: n8nio/n8n:${N8N_VERSION:-2.46.6@sha256:8602f5dfacbe2c931eeafd010de0e68182310e9f309921e780ab69182e92b3ae}
     container_name: n8n
@@ -32,6 +76,11 @@ services:
       - N8N_VERSION_NOTIFICATIONS_ENABLED=false     # updates come through labber
       - N8N_PERSONALIZATION_ENABLED=false
       - N8N_BLOCK_ENV_ACCESS_IN_NODE=true           # workflows can't read the container's environment
+    depends_on:
+      n8n-init:
+        condition: service_completed_successfully
+      report:
+        condition: service_started
     volumes:
       - type: bind                                  # a missing folder stops the start instead of an empty n8n
         source: ${N8N_DATA}

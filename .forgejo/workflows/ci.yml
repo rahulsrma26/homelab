@@ -14,12 +14,18 @@ jobs:
         run: bash tests/repo/lint.sh
       - name: lint's own tests
         run: bats tests/repo/unit.bats
+      - name: the host scripts install-exporters.sh writes (stubbed commands)
+        run: bats tests/monitoring/backup-age.bats tests/monitoring/standby-check.bats tests/monitoring/ups-metrics.bats
       - name: shellcheck
         run: bash tests/repo/shellcheck.sh
       - name: labber sync's checks
         run: python3 -W error tests/labber/sync_test.py
       - name: the gatekeeper's rules
-        run: python3 -W error gatekeeper/rules_test.py && python3 -W error tests/ci/hold_check_test.py
+        run: python3 -W error gatekeeper/rules_test.py && python3 -W error gatekeeper/pipeline_test.py && python3 -W error tests/ci/hold_check_test.py && python3 -W error tests/ci/companions_test.py
+      - name: paperless-ngx's ai-proxy (fake upstream)
+        run: python3 -W error tests/paperless-ngx/ai_proxy_test.py
+      - name: companion images (labber.yml images:) name real compose services
+        run: python3 -W error gatekeeper/companions.py .
       - name: Grafana dashboards (JSON, uids, every Prometheus query parses; they skip the canary)
         run: python3 -W error tests/ci/dashboards_check.py
       - name: renovate.json (Renovate's own validator)

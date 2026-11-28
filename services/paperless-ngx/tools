@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Maintenance commands for Paperless (run on its host, from anywhere): file names, the AI and
-# search indexes, re-matching, near-duplicates, the consistency check, and a status of the AI
-# connections.
+# search indexes, re-matching, near-duplicates (and their nightly check), the consistency check,
+# and a status of the AI connections.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,12 +29,13 @@ Usage: $(basename "$0") <command> [options]
                           left alone.
       -r ratio  how similar, 1-100 (default 95)      -n, --dry-run  list the pairs, change no tags
   check                   files against the database: missing, damaged or orphaned files
+  cron [on [HH:MM] | off] the nightly duplicates check in your crontab (on: default 03:30, host
+                          time; its output goes to the journal, tag paperless-duplicates);
+                          no argument: whether it's on, and its last runs
   -h, --help              this help
 
 Examples: $(basename "$0") status        $(basename "$0") retag -t -n        $(basename "$0") duplicates -n
-
-Nightly duplicates check (crontab -e, as a user in the docker group):
-  30 3 * * *  $SCRIPT_DIR/tools duplicates 2>&1 | logger -t paperless-duplicates
+          $(basename "$0") cron on       $(basename "$0") cron on 02:15      $(basename "$0") cron
 EOF
     exit "${1:-0}"
 }
@@ -182,6 +183,45 @@ duplicates() {
         python3 manage.py shell -v 0 -c "$(duplicates_py)"
 }
 
+# The nightly duplicates check: one line in the crontab of whoever runs this (root, or a user in
+# the docker group), found again by its marker; an older hand-made line for this folder is replaced.
+CRON_TAG="# paperless-ngx tools: nightly duplicates"
+cron_cmd() {
+    command -v crontab >/dev/null || { echo "error: no crontab here: apt install cron"; exit 1; }
+    local sub="${1:-status}" at="${2:-03:30}" current ours others
+    local cmd_path; cmd_path=$(printf '%q' "$SCRIPT_DIR/tools")
+    current=$(crontab -l 2>/dev/null || true)
+    ours=$(grep -F -e "$CRON_TAG" -e "$SCRIPT_DIR/tools duplicates" <<< "$current" || true)
+    others=$(grep -v -F -e "$CRON_TAG" -e "$SCRIPT_DIR/tools duplicates" <<< "$current" || true)
+    case "$sub" in
+        on)
+            [[ "$at" =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]] || { echo "cron on: a time as HH:MM, e.g. 03:30"; exit 1; }
+            local h=$((10#${BASH_REMATCH[1]})) m=$((10#${BASH_REMATCH[2]}))
+            docker info >/dev/null 2>&1 || echo "warning: $(id -un) can't use Docker: the nightly run would fail (root, or a user in the docker group)"
+            { [[ -n "$others" ]] && printf '%s\n' "$others"
+              printf '%s %s * * * %s duplicates 2>&1 | logger -t paperless-duplicates  %s\n' "$m" "$h" "$cmd_path" "$CRON_TAG"
+            } | crontab -
+            printf 'nightly duplicates check: on, %02d:%02d host time (%s)\n' "$h" "$m" "$(date +%Z)"
+            systemctl is-active --quiet cron 2>/dev/null || echo "warning: the cron service isn't running: systemctl enable --now cron" ;;
+        off)
+            [[ -n "$ours" ]] || { echo "nightly duplicates check: already off"; return 0; }
+            if [[ -n "$others" ]]; then printf '%s\n' "$others" | crontab -; else crontab -r; fi
+            echo "nightly duplicates check: off" ;;
+        status)
+            if [[ -n "$ours" ]]; then
+                awk '{printf "nightly duplicates check: on, %02d:%02d host time\n", $2, $1; exit}' <<< "$ours"
+            else
+                echo "nightly duplicates check: off (./tools cron on)"
+            fi
+            echo "== its last runs (journal, tag paperless-duplicates)"
+            local runs; runs=$(journalctl -t paperless-duplicates --since -8d -o short-iso --no-pager -q 2>/dev/null \
+                | grep -E 'pair\(s\)|possible-duplicate:|error' | tail -6 || true)
+            echo "${runs:-  (none in the last 8 days)}" ;;
+        -h|--help) usage ;;
+        *) echo "cron: on [HH:MM], off, or nothing for its state"; exit 1 ;;
+    esac
+}
+
 cmd="${1:-}"; [[ $# -gt 0 ]] && shift
 case "$cmd" in
     status) status ;;
@@ -198,6 +238,7 @@ case "$cmd" in
     retag) retag "$@" ;;
     duplicates) duplicates "$@" ;;
     check) run document_sanity_checker ;;
+    cron) cron_cmd "$@" ;;
     -h|--help) usage ;;
     "") usage 1 ;;
     *) echo "Unknown command: $cmd"; usage 1 ;;

@@ -23,16 +23,23 @@ AI (PAPERLESS_AI_*, Paperless 3): suggestions for title, date, tags, corresponde
   To apply suggestions automatically, add a workflow (trigger: Document Added, action: Apply AI
   Suggestions) — not together with paperless-gpt, which does that after its better OCR.
   Embeddings for chat are computed on this host's CPU.
+  The AI's requests go through ai-proxy (ai-proxy/ai_proxy.py). Paperless forces its classification
+  tool (tool_choice "required"); a server that refuses that but enforces JSON schemas (capy-flash,
+  HTTP 400 tool_choice_not_supported) works with PAPERLESS_AI_FORCED_TOOLS=schema: the request is
+  sent as response_format json_schema from the tool's parameters and the answer comes back as the
+  tool call. native (the default) passes everything through. paperless-gpt talks to the server
+  directly.
 
 Maintenance (./tools -h): status (containers, AI settings, do the AI servers answer), rename
   (files to the current storage paths), llmindex (the AI's similarity index now, not only at night),
   index (full-text search), retag (matching rules on existing documents; -n: dry run),
-  duplicates (near-duplicates by text tagged possible-duplicate; -n: list only), check.
+  duplicates (near-duplicates by text tagged possible-duplicate; -n: list only), check,
+  cron (the nightly duplicates check: on, off, its last runs).
 
 Duplicates: an exact copy is refused at import and its file deleted
   (PAPERLESS_CONSUMER_DELETE_DUPLICATES=true; also when the original is in the trash). Near-
   duplicates (a rescan, a re-saved PDF) aren't: ./tools duplicates tags the newer one of each pair
-  possible-duplicate; tag it not-duplicate to keep it out. Nightly: see ./tools -h.
+  possible-duplicate; tag it not-duplicate to keep it out. Nightly: ./tools cron on.
 
 Optional (paperless_gpt, yes/no at install; COMPOSE_PROFILES in .env):
   paperless-gpt  :3002  OCR by the vision LLM (PAPERLESS_AI_LLM_*): far fewer errors than

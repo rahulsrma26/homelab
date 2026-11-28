@@ -3,4 +3,10 @@
 #          automatic update and put back if the update rolls back. Paths relative to this
 #          folder, ${VAR} from .env, or volume:<name> for a named Docker volume.
 #   owns:  data on mounted storage that only this service writes (a recovery point covers it).
+#   images: which images go with another (the hold check, gatekeeper/companions.py); not listed: independent.
+#          follows: the compose service it goes with; upstream: the file in that app's repo that pins it
+#          (read at the commit our image was built from), match: major (default), minor or exact;
+#          same: true when released together; neither: its majors wait for you.
 state: ["${DATA_DIR:-./data}"]
+images:
+  guacd: {follows: termix}

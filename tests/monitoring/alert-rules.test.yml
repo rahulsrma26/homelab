@@ -23,9 +23,87 @@ tests:
       - eval_time: 20m
         alertname: HostDown
         exp_alerts:
+          - exp_labels: {severity: warning, job: prometheus, instance: "localhost:9090"}
+            exp_annotations:
+              summary: "Host localhost:9090 is down (a reboot? critical if it lasts 15 minutes)"
           - exp_labels: {severity: critical, job: prometheus, instance: "localhost:9090"}
             exp_annotations:
               summary: "Host localhost:9090 is down"
+
+  # a host down: a warning after 2 minutes, critical only after 15 (not at 14)
+  - interval: 1m
+    input_series:
+      - series: 'up{job="proxmox-node-exporters",instance="od01",host="od01"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HostDown
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: HostDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: proxmox-node-exporters, instance: od01, host: od01}
+            exp_annotations: {summary: "Host od01 is down (a reboot? critical if it lasts 15 minutes)"}
+      - eval_time: 16m
+        alertname: HostDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: proxmox-node-exporters, instance: od01, host: od01}
+            exp_annotations: {summary: "Host od01 is down (a reboot? critical if it lasts 15 minutes)"}
+          - exp_labels: {severity: critical, job: proxmox-node-exporters, instance: od01, host: od01}
+            exp_annotations: {summary: "Host od01 is down"}
+
+  # a reboot (10 minutes without metrics, scraped and pushed): a warning only, never critical
+  - interval: 1m
+    input_series:
+      - series: 'up{job="proxmox-node-exporters",instance="w680",host="w680"}'
+        values: '1x10 0x9 1x60'
+      - series: 'node_boot_time_seconds{instance="w680"}'
+        values: '100x10 _x9 200x60'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: HostDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: proxmox-node-exporters, instance: w680, host: w680}
+            exp_annotations: {summary: "Host w680 is down (a reboot? critical if it lasts 15 minutes)"}
+      - eval_time: 18m
+        alertname: HostNotReporting
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: w680}
+            exp_annotations: {summary: "w680 stopped sending metrics (a reboot? critical if it lasts 15 minutes)"}
+      - eval_time: 30m
+        alertname: HostDown
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: HostNotReporting
+        exp_alerts: []
+
+  # the SMART exporter misses one scrape (a disk hanging on a SMART query): no alert at all, no
+  # HostDown; it stays silent from 25m: a warning once nothing answered for 15 min (at 40m, not 35m)
+  - interval: 5m
+    input_series:
+      - series: 'up{job="proxmox-smartctl-exporters",instance="ms01",host="ms01"}'
+        values: '1 0 1 1 1 0 0 0 0 0'
+      - series: 'up{job="proxmox-node-exporters",instance="ms01",host="ms01"}'
+        values: '1x9'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: HostDown
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: SmartExporterDown
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: SmartExporterDown
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: HostDown
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: SmartExporterDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: proxmox-smartctl-exporters, instance: ms01, host: ms01}
+            exp_annotations:
+              summary: "ms01's SMART exporter hasn't answered for 15 minutes: disk health isn't checked (a disk hanging on SMART queries, or smartctl_exporter down)"
 
   # a Proxmox host goes silent with its two guests: one alert, the host's. A guest that dies on
   # its own (its host fine) alerts by itself. A guest without a pve-exporter entry still alerts.
@@ -47,15 +125,42 @@ tests:
       - series: 'pve_guest_info{name="gpu-ms01",node="ms01",id="qemu/1054"}'
         values: '1x120'
     alert_rule_test:
-      - eval_time: 45m
+      - eval_time: 50m
         alertname: HostNotReporting
         exp_alerts:
+          - exp_labels: {severity: warning, instance: od01}
+            exp_annotations: {summary: "od01 stopped sending metrics (a reboot? critical if it lasts 15 minutes)"}
           - exp_labels: {severity: critical, instance: od01}
             exp_annotations: {summary: "od01 stopped sending metrics (down, or Alloy stopped)"}
+          - exp_labels: {severity: warning, instance: gpu-ms01}
+            exp_annotations: {summary: "gpu-ms01 stopped sending metrics (a reboot? critical if it lasts 15 minutes)"}
           - exp_labels: {severity: critical, instance: gpu-ms01}
             exp_annotations: {summary: "gpu-ms01 stopped sending metrics (down, or Alloy stopped)"}
+          - exp_labels: {severity: warning, instance: stray}
+            exp_annotations: {summary: "stray stopped sending metrics (a reboot? critical if it lasts 15 minutes)"}
           - exp_labels: {severity: critical, instance: stray}
             exp_annotations: {summary: "stray stopped sending metrics (down, or Alloy stopped)"}
+
+  # a GPU VM parked for a spare VM (scripts/gpu-switch): no alert while parked and 10 minutes
+  # after; still silent after that: it alerts (a warning first)
+  - interval: 1m
+    input_series:
+      - series: 'node_boot_time_seconds{instance="gpu-w680"}'
+        values: '100x30 _x80'
+      - series: 'gpu_switch_parked{instance="w680",vmid="1064",name="gpu-w680",spare="2064"}'
+        values: '_x25 1x35'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: HostNotReporting
+        exp_alerts: []
+      - eval_time: 68m
+        alertname: HostNotReporting
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: HostNotReporting
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: gpu-w680}
+            exp_annotations: {summary: "gpu-w680 stopped sending metrics (a reboot? critical if it lasts 15 minutes)"}
 
   # a pushing host that stops sending metrics at minute 30 must alert; a healthy one must not
   - interval: 1m
@@ -68,30 +173,27 @@ tests:
       - eval_time: 20m
         alertname: HostNotReporting
         exp_alerts: []
-      - eval_time: 45m
+      - eval_time: 50m
         alertname: HostNotReporting
         exp_alerts:
-          - exp_labels:
-              severity: critical
-              instance: dies
-            exp_annotations:
-              summary: "dies stopped sending metrics (down, or Alloy stopped)"
+          - exp_labels: {severity: warning, instance: dies}
+            exp_annotations: {summary: "dies stopped sending metrics (a reboot? critical if it lasts 15 minutes)"}
+          - exp_labels: {severity: critical, instance: dies}
+            exp_annotations: {summary: "dies stopped sending metrics (down, or Alloy stopped)"}
       - eval_time: 6h
         alertname: HostNotReporting
         exp_alerts:
-          - exp_labels:
-              severity: critical
-              instance: dies
-            exp_annotations:
-              summary: "dies stopped sending metrics (down, or Alloy stopped)"
+          - exp_labels: {severity: warning, instance: dies}
+            exp_annotations: {summary: "dies stopped sending metrics (a reboot? critical if it lasts 15 minutes)"}
+          - exp_labels: {severity: critical, instance: dies}
+            exp_annotations: {summary: "dies stopped sending metrics (down, or Alloy stopped)"}
       - eval_time: 23h
         alertname: HostNotReporting
         exp_alerts:
-          - exp_labels:
-              severity: critical
-              instance: dies
-            exp_annotations:
-              summary: "dies stopped sending metrics (down, or Alloy stopped)"
+          - exp_labels: {severity: warning, instance: dies}
+            exp_annotations: {summary: "dies stopped sending metrics (a reboot? critical if it lasts 15 minutes)"}
+          - exp_labels: {severity: critical, instance: dies}
+            exp_annotations: {summary: "dies stopped sending metrics (down, or Alloy stopped)"}
       # One day after its last sample, the host is forgotten even without recovery.
       - eval_time: 25h
         alertname: HostNotReporting
@@ -105,11 +207,15 @@ tests:
       - eval_time: 40m
         alertname: HostNotReporting
         exp_alerts:
-          - exp_labels:
-              severity: critical
-              instance: recovers
-            exp_annotations:
-              summary: "recovers stopped sending metrics (down, or Alloy stopped)"
+          - exp_labels: {severity: warning, instance: recovers}
+            exp_annotations: {summary: "recovers stopped sending metrics (a reboot? critical if it lasts 15 minutes)"}
+      - eval_time: 55m
+        alertname: HostNotReporting
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: recovers}
+            exp_annotations: {summary: "recovers stopped sending metrics (a reboot? critical if it lasts 15 minutes)"}
+          - exp_labels: {severity: critical, instance: recovers}
+            exp_annotations: {summary: "recovers stopped sending metrics (down, or Alloy stopped)"}
       - eval_time: 100m
         alertname: HostNotReporting
         exp_alerts: []
@@ -420,12 +526,17 @@ tests:
 
   # DiskWritesSurge (hosts only, per disk serial): 8 days at 10 GB/day, then 100 GB/day → warning;
   # a disk that always writes 100 GB/day is normal for it; partitions and guests' (virtual) disks
-  # are ignored; two disks swapping kernel names at a reboot (host r) → nothing
+  # are ignored; two disks swapping kernel names at a reboot (host r) → nothing; a USB disk
+  # (a downloads disk) surging just the same → nothing
   - interval: 15m   # a 1 h rate needs two samples in the hour
     input_series:
       - series: 'node_disk_written_bytes_total{job="proxmox-node-exporters",instance="h",device="nvme0n1"}'
         values: '0+104166667x768 80000000256+1041666667x192'
-      - series: 'node_disk_info{job="proxmox-node-exporters",instance="h",device="nvme0n1",serial="S1",model="M1"}'
+      - series: 'node_disk_info{job="proxmox-node-exporters",instance="h",device="nvme0n1",serial="S1",model="M1",path="pci-0000:02:00.0-nvme-1"}'
+        values: '1x960'
+      - series: 'node_disk_written_bytes_total{job="proxmox-node-exporters",instance="h",device="sdb"}'
+        values: '0+104166667x768 80000000256+1041666667x192'
+      - series: 'node_disk_info{job="proxmox-node-exporters",instance="h",device="sdb",serial="U1",model="MU",path="pci-0000:00:14.0-usb-0:1:1.0-scsi-0:0:0:0"}'
         values: '1x960'
       - series: 'node_disk_written_bytes_total{job="proxmox-node-exporters",instance="h",device="sda"}'
         values: '0+1041666667x960'
@@ -689,8 +800,66 @@ tests:
         exp_alerts:
           - exp_labels: {severity: critical, instance: Traefik, cn: "*.home.example"}
             exp_annotations: {summary: "*.home.example (Traefik on Traefik) expires in 4d 0h 0m 0s"}
+  # SMART alerts name the drive by serial: after the NVMe names swap (nvme0 <-> nvme1 at 3h), the
+  # same worn drive keeps one alert with the same labels; a SATA SSD's life value counts down
+  - interval: 1m
+    input_series:
+      - series: 'smartctl_device{instance="ms01",device="nvme0",model_name="SAMSUNG X",serial_number="S1"}'
+        values: '1x180'
+      - series: 'smartctl_device{instance="ms01",device="nvme1",model_name="SSD 512GB",serial_number="T2"}'
+        values: '1x180'
+      - series: 'smartctl_device{instance="ms01",device="nvme1",model_name="SAMSUNG X",serial_number="S1"}'
+        values: '_x181 1x120'
+      - series: 'smartctl_device{instance="ms01",device="nvme0",model_name="SSD 512GB",serial_number="T2"}'
+        values: '_x181 1x120'
+      - series: 'smartctl_device_percentage_used{instance="ms01",device="nvme0"}'
+        values: '90x180 3x120'
+      - series: 'smartctl_device_percentage_used{instance="ms01",device="nvme1"}'
+        values: '3x180 90x120'
+      - series: 'smartctl_device_smart_status{instance="ms01",device="nvme0"}'
+        values: '1x300'
+      - series: 'smartctl_device_smart_status{instance="ms01",device="nvme1"}'
+        values: '1x300'
+      - series: 'smartctl_device{instance="od01",device="sda",model_name="INTEL SSDSC2KB019T8",serial_number="P3"}'
+        values: '1x300'
+      - series: 'smartctl_device{instance="od01",device="sdb",model_name="INTEL SSDSC2KB019T8",serial_number="P4"}'
+        values: '1x300'
+      - series: 'smartctl_device_attribute{instance="od01",device="sda",attribute_name="Media_Wearout_Indicator",attribute_value_type="value"}'
+        values: '15x300'
+      - series: 'smartctl_device_attribute{instance="od01",device="sda",attribute_name="Media_Wearout_Indicator",attribute_value_type="raw"}'
+        values: '0x300'
+      - series: 'smartctl_device_attribute{instance="od01",device="sdb",attribute_name="Media_Wearout_Indicator",attribute_value_type="value"}'
+        values: '100x300'
+      - series: 'smartctl_device_attribute{instance="od01",device="sdb",attribute_name="Available_Reservd_Space",attribute_value_type="value"}'
+        values: '100x300'
+      - series: 'smartctl_device_smart_status{instance="od01",device="sda"}'
+        values: '1x300'
+      - series: 'smartctl_device_smart_status{instance="od01",device="sdb"}'
+        values: '0x300'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: SmartDriveWear
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: ms01, model_name: SAMSUNG X, serial_number: S1}
+            exp_annotations: {summary: "Drive wear 90% on ms01: SAMSUNG X (S1)"}
+      - eval_time: 5h
+        alertname: SmartDriveWear
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: ms01, model_name: SAMSUNG X, serial_number: S1}
+            exp_annotations: {summary: "Drive wear 90% on ms01: SAMSUNG X (S1)"}
+      - eval_time: 2h
+        alertname: SmartSsdLifeLow
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: od01, model_name: INTEL SSDSC2KB019T8, serial_number: P3}
+            exp_annotations: {summary: "od01 INTEL SSDSC2KB019T8 (P3): SSD life or spare area at 15 of 100"}
+      - eval_time: 2h
+        alertname: SmartHealthFailed
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: od01, model_name: INTEL SSDSC2KB019T8, serial_number: P4}
+            exp_annotations: {summary: "SMART health FAILED on od01: INTEL SSDSC2KB019T8 (P4)"}
   # sanoid's newest snapshot over a day old alerts; a fresh one doesn't. A guest's backups
-  # stop: it alerts while the guest exists; a deleted guest's old backups never do
+  # stop: it alerts once (each host lists the shared datastore) while the guest exists; a deleted
+  # guest's old backups never do
   - interval: 1h
     input_series:
       - series: 'zfs_snapshot_newest_timestamp{instance="od01",dataset="spool/encrypted/vault"}'
@@ -698,6 +867,8 @@ tests:
       - series: 'zfs_snapshot_newest_timestamp{instance="od01",dataset="spool/encrypted/media"}'
         values: '0+3600x60'
       - series: 'pve_backup_newest_timestamp{instance="od01",storage="pbs",vmid="1011"}'
+        values: '0x60'
+      - series: 'pve_backup_newest_timestamp{instance="ms01",storage="pbs",vmid="1011"}'
         values: '0x60'
       - series: 'pve_backup_newest_timestamp{instance="w680",storage="pbs",vmid="1065"}'
         values: '0x60'
@@ -717,8 +888,64 @@ tests:
       - eval_time: 27h
         alertname: BackupStale
         exp_alerts:
-          - exp_labels: {severity: warning, instance: od01, vmid: "1011"}
-            exp_annotations: {summary: "guest 1011 (backed up from od01): no backup for 1d 3h 0m 0s"}
+          - exp_labels: {severity: warning, vmid: "1011", name: Immich, node: od01}
+            exp_annotations: {summary: "guest 1011 (Immich on od01): no backup for 1d 3h 0m 0s"}
       - eval_time: 27h
         alertname: BackupAgeMetricsStale
+        exp_alerts: []
+
+  # UPS: on battery after 30 s, low battery at once, NUT not answering after 5 min; a UPS that
+  # disappears from NUT's list alerts, a host without NUT (no ups_up) never does
+  - interval: 30s
+    input_series:
+      - series: 'ups_on_battery{instance="od01",ups="eaton"}'
+        values: '0x10 1x30'
+      - series: 'ups_low_battery{instance="od01",ups="eaton"}'
+        values: '0x30 1x10'
+      - series: 'ups_up{instance="od01",ups="eaton"}'
+        values: '1x40'
+      - series: 'ups_up{instance="w680",ups="cyberpower"}'
+        values: '1x10 0x30'
+      - series: 'ups_up{instance="w680",ups="old"}'
+        values: '1x10'
+      - series: 'ups_replace_battery{instance="w680",ups="cyberpower"}'
+        values: '0x40'
+      - series: 'ups_metrics_last_run_timestamp{instance="od01"}'
+        values: '0+30x40'
+      - series: 'ups_metrics_last_run_timestamp{instance="w680"}'
+        values: '0+30x40'
+      - series: 'ups_metrics_last_run_timestamp{instance="ms01"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: UPSOnBattery
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: UPSOnBattery
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: UPSOnBattery
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: od01, ups: eaton}
+            exp_annotations: {summary: "UPS eaton (od01) is on battery: mains power is out"}
+      - eval_time: 16m
+        alertname: UPSLowBattery
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: od01, ups: eaton}
+            exp_annotations: {summary: "UPS eaton (od01) signals low battery: its hosts are shutting down"}
+      - eval_time: 8m
+        alertname: UPSNotAnswering
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: UPSNotAnswering
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: w680, ups: cyberpower}
+            exp_annotations: {summary: "UPS cyberpower: NUT on w680 gets no data from it (USB cable, driver): no clean shutdown in an outage"}
+      - eval_time: 15m
+        alertname: UPSGone
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: w680, ups: old}
+            exp_annotations: {summary: "UPS old is no longer listed by NUT on w680 (upsd stopped?): no clean shutdown in an outage"}
+      - eval_time: 15m
+        alertname: UPSMetricsStale
         exp_alerts: []

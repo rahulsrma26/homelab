@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+# Routes added the way they are on a real install: a new file in ./dynamic, and an edit to the
+# template's own routes.yml (labber keeps such edits). Both lead to Traefik's /ping.
+import re, ssl, sys, time, urllib.request
+def get(host):
+    req = urllib.request.Request('https://127.0.0.1/ping', headers={'Host': host})
+    with urllib.request.urlopen(req, timeout=10, context=ssl._create_unverified_context()) as r:
+        return r.read().decode()
+open('dynamic/labseed.yml', 'w').write('''http:
+  routers:
+    labseed-file:
+      entryPoints: [websecure]
+      rule: Host(`labseed-file.test`)
+      service: labseed-ping
+      tls: {}
+  services:
+    labseed-ping:
+      loadBalancer:
+        servers: [{url: "http://127.0.0.1:8080"}]
+''')
+s = open('dynamic/routes.yml').read()
+s = re.sub(r'(\nhttp:\n  routers:\n)', r'\1    labseed-edit:\n      entryPoints: [websecure]\n      rule: Host(`labseed-edit.test`)\n      service: labseed-ping\n      tls: {}\n\n', s, count=1)
+assert 'labseed-edit' in s, 'routes.yml: no "http: routers:" to add to'
+open('dynamic/routes.yml', 'w').write(s)
+for _ in range(30):                     # the file provider picks both up by itself
+    try:
+        if get('labseed-file.test').strip() == 'OK' and get('labseed-edit.test').strip() == 'OK': break
+    except Exception: pass
+    time.sleep(2)
+else: raise SystemExit('the seeded routes never answered')
+print('seed: a route in its own file, one added to routes.yml')

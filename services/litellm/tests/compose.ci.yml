@@ -1,0 +1,14 @@
+# CI only: a stand-in for the chat and embedding servers (LiteLLM's own image, a tiny Python server
+# on the same port, so the healthcheck fits); capy-flash points nowhere, to test the fallback
+services:
+  mock-assistant:
+    extends:
+      file: docker-compose.yml
+      service: litellm
+    container_name: litellm-mock-assistant
+    entrypoint: ["python3", "/mock/mock_openai.py"]
+    command: !reset []
+    environment: !reset []
+    ports: !reset []
+    volumes: !override
+      - ./tests/mock_openai.py:/mock/mock_openai.py:ro

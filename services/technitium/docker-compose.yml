@@ -1,0 +1,27 @@
+# Technitium DNS Server — the LAN's DNS: local zones, blocking lists, DNS-over-HTTPS/TLS upstreams.
+# Settings, zones and logs live in ./config; the admin password below only applies on first start.
+services:
+  technitium:
+    image: technitium/dns-server:${TECHNITIUM_VERSION:-15.6.2@sha256:eb48ac5c135f4ab936b536f74f853d53e15ab39ef37fdbc9598a089b90d9f245}
+    container_name: technitium
+    restart: unless-stopped
+    hostname: ${DNS_SERVER_DOMAIN}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:5380/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    ports:
+      - "${WEB_PORT:-5380}:5380/tcp"
+      - "${DNS_PORT:-53}:53/udp"
+      - "${DNS_PORT:-53}:53/tcp"
+    environment:
+      - DNS_SERVER_DOMAIN=${DNS_SERVER_DOMAIN}
+      - DNS_SERVER_ADMIN_PASSWORD=${ADMIN_PASSWORD}
+      - DNS_SERVER_PREFER_IPV6=false
+      - DNS_SERVER_RECURSION=AllowOnlyForPrivateNetworks
+      - DNS_SERVER_LOG_USING_LOCAL_TIME=true
+      - TZ=${TZ}
+    volumes:
+      - ./config:/etc/dns

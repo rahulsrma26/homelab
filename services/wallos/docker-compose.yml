@@ -1,0 +1,20 @@
+# Wallos — subscription tracker (what you pay for, when it renews, in which currency).
+# Its database is ./db; uploaded logos go to ./logos.
+services:
+  wallos:
+    image: bellamy/wallos:${WALLOS_VERSION:-5.11.3@sha256:84c3b218e144a1292b2be6ad2f0b9d620277e860d307c3cfa5aff3ee629aae17}
+    container_name: wallos
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1/health.php"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    ports:
+      - "${PORT:-8282}:80"
+    environment:
+      - TZ=${TZ}
+    volumes:
+      - ./db:/var/www/html/db
+      - ./logos:/var/www/html/images/uploads/logos

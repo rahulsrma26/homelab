@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+# Known test data into each store: a Grafana dashboard, a Loki log line, an InfluxDB point; Prometheus
+# keeps scraping itself (check looks for its samples from before the upgrade).
+import json, sys, time
+sys.path.insert(0, __file__.rsplit('/', 1)[0]); from _api import *
+wait_ready()
+time.sleep(40)                                # at least two of Prometheus's own scrapes on disk
+now = time.time()
+grafana('/api/dashboards/db', {'dashboard': {'uid': 'labseed', 'title': 'labseed quokka', 'panels': []}, 'overwrite': True})
+call(LOKI + '/loki/api/v1/push', json.dumps({'streams': [{'stream': {'job': 'labseed'},
+     'values': [[str(int(now * 1e9)), 'labseed pangolin']]}]}).encode(), 'POST', {'Content-Type': 'application/json'})
+influx('/api/v2/write?org=homelab&bucket=homeassistant&precision=s', f'labseed,tag=t value=42 {int(now)}'.encode())
+json.dump({'at': now}, open(STATE, 'w'))
+print('seed: a dashboard, a log line, an InfluxDB point')

@@ -9,7 +9,8 @@ every host and guest:  Alloy ──push──► Prometheus (metrics)
                              └─push──► Loki (logs: journal; containers on Docker hosts)
 Proxmox API:  pve-exporter ◄──scrape── Prometheus
 Home Assistant: ──► InfluxDB
-                       Grafana ◄── dashboards: Proxmox, guests, containers, disks, logs
+                       Grafana ◄── dashboards: overview, Proxmox, guests, containers, disks, GPU,
+                                   web services, pipeline, logs
              Prometheus ──alerts──► Alertmanager ──► Telegram
 ```
 
@@ -22,9 +23,9 @@ Home Assistant: ──► InfluxDB
 
 | Group | Alerts |
 |---|---|
-| hosts and guests | HostDown (scraped targets), **HostNotReporting** (pushed metrics stopped), SystemdUnitFailed, HighCPU, HighMemory |
+| hosts and guests | HostDown (scraped targets), **HostNotReporting** (pushed metrics stopped): each a warning at once, critical only after 15 minutes (longer than a reboot), SystemdUnitFailed, HighCPU, HighMemory |
 | maintenance | RebootRequired (newer kernel for over a day), ServicesNeedRestart, SecurityUpdatesStuck, ServiceUpdateAvailable |
-| disks | DiskSpaceLow (80%, warning), DiskSpaceCritical (90%), DiskSpaceFull (95%), DiskFillingFast, SmartDriveWear, SmartHealthFailed, ZfsPoolNotOnline |
+| disks | DiskSpaceLow (80%, warning), DiskSpaceCritical (90%), DiskSpaceFull (95%), DiskFillingFast, SmartDriveWear, SmartHealthFailed, SmartExporterDown (no SMART answer for 15 min, warning; not a HostDown), ZfsPoolNotOnline |
 | memory | MemoryUncorrectableError, MemoryCorrectableErrors (ECC / in-band ECC) |
 | containers | ContainerRestarting, ContainerGone, ContainerOOMKilled |
 

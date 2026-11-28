@@ -55,6 +55,10 @@ class Rules(unittest.TestCase):
         prep_major = [('immich', 'x', f'v2.9.0@{D1}', f'v3.0.0@{D2}')]
         self.assertEqual(rules.low_risk(auto_patch, GROUPS), (True, ''))
         self.assertFalse(rules.low_risk(auto_major, GROUPS)[0])
+        self.assertEqual(rules.low_risk(auto_major, GROUPS)[1], 'navidrome: a major update of an auto service needs you')
+        other = [('navidrome', 'x', f'1.0-alpine@{D1}', f'1.0-bookworm@{D2}')]
+        self.assertEqual(rules.low_risk(other, GROUPS)[1],
+                         'navidrome: a tag change that is not a version step (e.g. a new variant) of an auto service needs you')
         self.assertTrue(rules.low_risk(prep_major, GROUPS)[0])          # you deploy prepared ones yourself
         self.assertFalse(rules.low_risk([('vaultwarden', 'x', f'1@{D1}', f'2@{D2}')], GROUPS)[0])
         self.assertFalse(rules.low_risk([('unlisted', 'x', f'1.0@{D1}', f'1.1@{D2}')], GROUPS)[0])

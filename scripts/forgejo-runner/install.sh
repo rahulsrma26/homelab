@@ -235,6 +235,7 @@ if (( DO_REG )); then
         echo "  file: $HOME_DIR/.runner"
         echo "  capacity: $CAPACITY"
         echo "  timeout: 2h"
+        echo "  fetch_interval: 10s     # asks for jobs every 10 s (default 2 s: a request, so a log line, each time)"
         echo "  labels:"
         for l in ${LABELS//,/ }; do echo "    - \"$l\""; done
         echo "cache:"

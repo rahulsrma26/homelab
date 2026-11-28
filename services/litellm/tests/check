@@ -1,0 +1,37 @@
+#!/bin/bash
+# LiteLLM refuses a request without the key, lists the models, and each model answers.
+# CI (tests/compose.ci.yml, a stand-in server): also that capy-flash and default go to assistant while
+# capy-flash is unreachable, also while it's skipped after a failure.
+# A real install: every chat model answers; embeddings only when that server runs.
+set -euo pipefail
+val() { grep -E "^$1=" .env | cut -d= -f2- | tr -d "'\""; }
+port=$(val PORT); key=$(val LITELLM_MASTER_KEY)
+api="http://localhost:${port:-4000}/v1"
+ci=; [[ "$(val ASSISTANT_API_BASE)" == *litellm-mock-assistant* ]] && ci=1
+code=$(curl -s -o /dev/null -w '%{http_code}' "$api/models")
+[[ "$code" == 401 ]] || { echo "litellm: no key gave HTTP $code, not 401" >&2; exit 1; }
+curl -sf -H "Authorization: Bearer $key" "$api/models" \
+    | python3 -c 'import sys,json; m = {d["id"] for d in json.load(sys.stdin)["data"]}; assert {"assistant","embeddings","capy-flash","default"} <= m, m; print("litellm: models", sorted(m))'
+chat() {
+    curl -s --max-time 300 -H "Authorization: Bearer $key" -H 'Content-Type: application/json' "$api/chat/completions" \
+        -d "{\"model\":\"$1\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hi.\"}]}" \
+        | python3 -c 'import sys,json; d=json.load(sys.stdin); print((d["choices"][0]["message"].get("content") or "") if "choices" in d else "error: " + str(d.get("error", d))[:200])'
+}
+answers() {   # model [expected answer] [note]
+    local a; a=$(chat "$1")
+    if [[ -n "${2:-}" ]]; then [[ "$a" == "$2" ]] || { echo "litellm: $1 gave '$a', not '$2'" >&2; exit 1; }
+    else [[ -n "$a" && "$a" != error:* ]] || { echo "litellm: $1 gave no answer: $a" >&2; exit 1; }; fi
+    echo "litellm: $1 answers${3:-}"
+}
+if [[ -n "$ci" ]]; then
+    answers assistant "mock answered assistant"
+    answers capy-flash "mock answered assistant" " (capy-flash unreachable: assistant)"
+    answers default "mock answered assistant" " (capy-flash skipped after the failure: assistant)"
+else
+    answers assistant; answers capy-flash; answers default
+fi
+emb=$(curl -s --max-time 60 -H "Authorization: Bearer $key" -H 'Content-Type: application/json' "$api/embeddings" \
+    -d '{"model":"embeddings","input":"hi"}' | python3 -c 'import sys,json; d=json.load(sys.stdin); print(len(d["data"][0]["embedding"]) if "data" in d else 0)')
+if (( emb > 0 )); then echo "litellm: embeddings answer ($emb dimensions)"
+elif [[ -n "$ci" ]]; then echo "litellm: embeddings gave no vector" >&2; exit 1
+else echo "litellm: embeddings: no answer (assistant-agent's embedding server off?)"; fi

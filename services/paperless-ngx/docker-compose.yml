@@ -18,6 +18,7 @@ services:
       - broker
       - gotenberg
       - tika
+      - ai-proxy
     ports:
       - "${PORT:-8075}:8000"
     volumes:
@@ -31,6 +32,33 @@ services:
       PAPERLESS_TIKA_ENABLED: 1
       PAPERLESS_TIKA_GOTENBERG_ENDPOINT: http://gotenberg:3000
       PAPERLESS_TIKA_ENDPOINT: http://tika:9998
+      # the built-in AI goes through ai-proxy (PAPERLESS_AI_FORCED_TOOLS); paperless-gpt doesn't
+      PAPERLESS_AI_LLM_ENDPOINT: http://ai-proxy:8080/v1
+
+  # Passes the built-in AI's requests to PAPERLESS_AI_LLM_ENDPOINT. With PAPERLESS_AI_FORCED_TOOLS=schema,
+  # a forced tool call (tool_choice required) becomes a JSON-schema request, for servers that enforce
+  # schemas but refuse forced tools; native passes everything through. ai-proxy/ai_proxy.py
+  ai-proxy:
+    image: docker.io/library/python:${AI_PROXY_PYTHON_VERSION:-3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e}
+    restart: unless-stopped
+    command: ["python3", "-I", "/app/ai_proxy.py"]
+    environment:
+      UPSTREAM: ${PAPERLESS_AI_LLM_ENDPOINT}
+      FORCED_TOOLS: ${PAPERLESS_AI_FORCED_TOOLS:-native}
+    volumes:
+      - ./ai-proxy:/app:ro
+    read_only: true
+    user: "65534:65534"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   gotenberg:
     image: docker.io/gotenberg/gotenberg:${GOTENBERG_VERSION:-8.40@sha256:53073e798c8ef39ea2187e44cb67bab77894ea2509100b94c4fe3b461f7b2996}
@@ -47,7 +75,7 @@ services:
       - "--chromium-allow-list=file:///tmp/.*"
 
   tika:
-    image: docker.io/apache/tika:${TIKA_VERSION:-4.2.0@sha256:b99f19c4fd76237dafe7d22f719b9bddfa9a449da687c597a41e2f6d9a595418}
+    image: docker.io/apache/tika:${TIKA_VERSION:-3.3.1.0@sha256:90b7fa1dc018434075fce9e1d9b88b1e3d0ea6979d0cf86e116c79a8073ae973}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9998"]

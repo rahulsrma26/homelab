@@ -55,6 +55,22 @@ YML
     [[ "$output" != *"example/app"* && "$output" != *"example/tool"* && "$output" != *"postgres"* && "$output" != *"demo-local"* ]]
 }
 
+@test "lint: a service Dockerfile's FROM lines carry a digest; scratch and earlier stages need none" {
+    mkdir -p services/demo/sub
+    d=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    printf 'FROM debian:trixie-slim@%s AS fetch\nFROM fetch\nFROM scratch\nFROM --platform=linux/amd64 python:3.11@%s\n' "$d" "$d" > services/demo/Dockerfile
+    run bash tests/repo/lint.sh
+    [ "$status" -eq 0 ]
+    printf 'FROM python:3.11-slim\n' > services/demo/sub/Dockerfile
+    run bash tests/repo/lint.sh
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'services/demo/sub/Dockerfile:1: FROM python:3.11-slim: pin the base image'* ]]
+    printf 'from Debian:trixie@sha256:abc\n' > services/demo/sub/Dockerfile
+    run bash tests/repo/lint.sh
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'FROM Debian:trixie@sha256:abc: pin'* ]]
+}
+
 @test "lint: restart policies: unless-stopped or no; never always or on-failure" {
     mkdir -p services/demo
     cat > services/demo/docker-compose.yml <<'YML'

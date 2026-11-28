@@ -3,6 +3,7 @@
 # Alloy replaces node_exporter + promtail: it pushes metrics to Prometheus
 # via remote_write and ships journal logs to Loki.
 # --igpu also installs Intel iGPU metrics (intel_gpu_top every 15 s, through Alloy).
+# smartctl_exporter doesn't check for sleeping disks on a host with a USB disk and no SATA/SAS hard disk.
 # --push-token-file PATH: the token of the hosts' group for monitoring's push-gate (kept in
 # /etc/alloy/push-token, root and Alloy only; a re-run without it keeps the one there).
 #
@@ -14,7 +15,9 @@
 
 set -e
 
-SMARTCTL_EXPORTER_VERSION="0.12.0"
+SMARTCTL_EXPORTER_VERSION="0.15.0"
+# the release's sha256sums.txt entry for linux-amd64
+SMARTCTL_EXPORTER_SHA256="32ff269f2ca5708e2aa8209c715192efcc32f87bd575cae50a76d391a484976e"
 ARCH="amd64"
 
 PROMETHEUS_URL="${1}"
@@ -54,21 +57,34 @@ LOKI_URL="${LOKI_URL%/}"
 
 echo "=== Installing smartctl_exporter v${SMARTCTL_EXPORTER_VERSION} ==="
 
-curl -fsSL "https://github.com/prometheus-community/smartctl_exporter/releases/download/v${SMARTCTL_EXPORTER_VERSION}/smartctl_exporter-${SMARTCTL_EXPORTER_VERSION}.linux-${ARCH}.tar.gz" \
-  | tar -xz -C /tmp/
+tgz=/tmp/smartctl_exporter-${SMARTCTL_EXPORTER_VERSION}.tar.gz
+curl -fsSL -o "$tgz" "https://github.com/prometheus-community/smartctl_exporter/releases/download/v${SMARTCTL_EXPORTER_VERSION}/smartctl_exporter-${SMARTCTL_EXPORTER_VERSION}.linux-${ARCH}.tar.gz"
+echo "${SMARTCTL_EXPORTER_SHA256}  $tgz" | sha256sum -c --quiet - || { echo "smartctl_exporter download: checksum mismatch"; rm -f "$tgz"; exit 1; }
+tar -xzf "$tgz" -C /tmp/ && rm -f "$tgz"
 
 install -m 755 /tmp/smartctl_exporter-${SMARTCTL_EXPORTER_VERSION}.linux-${ARCH}/smartctl_exporter /usr/local/bin/smartctl_exporter
 rm -rf /tmp/smartctl_exporter-*
 
-cat > /etc/systemd/system/smartctl_exporter.service << 'EOF'
+# --- standby check
+# Some USB-SATA bridges answer the power-mode question wrongly now and then (the read fails), so
+# with a USB disk and no SATA/SAS hard disk to keep asleep, the exporter doesn't ask it.
+POWERMODE_CHECK=standby
+if lsblk -dno TRAN | grep -qx usb && ! lsblk -dno ROTA,TRAN | grep -qE '^ *1 +(s?ata|sas)$'; then
+  POWERMODE_CHECK=never
+fi
+# --- end standby check
+echo "smartctl_exporter power-mode check: ${POWERMODE_CHECK}"
+
+cat > /etc/systemd/system/smartctl_exporter.service << EOF
 [Unit]
 Description=Prometheus smartctl Exporter
 After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/smartctl_exporter \
-  --smartctl.interval=300s
+ExecStart=/usr/local/bin/smartctl_exporter \\
+  --smartctl.interval=300s \\
+  --smartctl.powermode-check=${POWERMODE_CHECK}
 Restart=on-failure
 
 [Install]
@@ -76,7 +92,8 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable smartctl_exporter --now
+systemctl enable smartctl_exporter
+systemctl restart smartctl_exporter      # a re-run replaces the binary: start the new one
 echo "smartctl_exporter running on :9633"
 
 echo ""
@@ -235,7 +252,8 @@ fi
 echo ""
 echo "=== Backup and snapshot age (hourly) ==="
 # the newest sanoid snapshot per dataset and the newest Proxmox backup per guest (on each
-# PBS storage), as timestamps: the alerts SnapshotsStale and BackupStale compare them with now
+# PBS storage; protected backups are kept by hand, not a schedule), as timestamps: the alerts
+# SnapshotsStale and BackupStale compare them with now
 cat > /usr/local/sbin/backup-age-metrics << 'EOF'
 #!/usr/bin/env bash
 # Writes backup-age.prom for Alloy's textfile collector (installed by install-exporters.sh)
@@ -250,7 +268,8 @@ tmp=$(mktemp "$out.XXXXXX") || exit 1
     zfs list -Hp -t snapshot -o name,creation 2>/dev/null \
       | awk -F'\t' '$1 ~ /@autosnap_/ { split($1, a, "@"); if ($2 > n[a[1]]) n[a[1]] = $2 } END { for (d in n) printf "zfs_snapshot_newest_timestamp{dataset=\"%s\"} %d\n", d, n[d] }'
   fi
-  echo "# HELP pve_backup_newest_timestamp Time of the guest's newest backup on a PBS storage"
+  # protected backups are ones kept by hand: a guest with only those has no schedule to watch
+  echo "# HELP pve_backup_newest_timestamp Time of the guest's newest unprotected backup on a PBS storage"
   echo "# TYPE pve_backup_newest_timestamp gauge"
   if command -v pvesh >/dev/null; then
     node=$(hostname)
@@ -260,6 +279,8 @@ tmp=$(mktemp "$out.XXXXXX") || exit 1
 import json, sys
 st = sys.argv[1]; newest = {}
 for b in json.load(sys.stdin):
+    if b.get("protected") in (1, True, "1"):
+        continue
     v = str(b.get("vmid", "")); t = int(b.get("ctime", 0))
     if v and t > newest.get(v, 0): newest[v] = t
 for v, t in sorted(newest.items()): print(f"pve_backup_newest_timestamp{{storage=\"{st}\",vmid=\"{v}\"}} {t}")
@@ -294,6 +315,74 @@ systemctl daemon-reload
 systemctl enable --now backup-age-metrics.timer
 systemctl start backup-age-metrics.service || true
 echo "backup and snapshot age written hourly to ${TEXTFILE_DIR}/backup-age.prom"
+
+# --- UPS metrics: every UPS this host's NUT server (upsd) serves, every 30 s; on a NUT client or
+# a host without NUT it writes only its run time (a client's UPS is reported by its server)
+cat > /usr/local/sbin/ups-metrics << 'EOF'
+#!/usr/bin/env bash
+# Writes ups.prom for Alloy's textfile collector (installed by install-exporters.sh)
+set -uo pipefail
+out=/var/lib/node-textfile/ups.prom
+tmp=$(mktemp "$out.XXXXXX") || exit 1
+{
+  echo "# HELP ups_up 1 if NUT answers for the UPS with fresh data, 0 if not (driver or USB lost)"
+  echo "# TYPE ups_up gauge"
+  echo "# HELP ups_on_battery 1 while the UPS runs on its battery (status OB)"
+  echo "# TYPE ups_on_battery gauge"
+  echo "# HELP ups_low_battery 1 when the UPS signals low battery (status LB): shutdown follows"
+  echo "# TYPE ups_low_battery gauge"
+  echo "# HELP ups_replace_battery 1 when the UPS asks for a new battery (status RB)"
+  echo "# TYPE ups_replace_battery gauge"
+  if command -v upsc >/dev/null; then
+    for ups in $(upsc -l localhost 2>/dev/null); do
+      [[ "$ups" =~ ^[A-Za-z0-9_.-]+$ ]] || continue
+      if ! data=$(timeout 10 upsc "$ups@localhost" 2>/dev/null) || [[ -z "$data" ]]; then
+        echo "ups_up{ups=\"$ups\"} 0"; continue
+      fi
+      echo "ups_up{ups=\"$ups\"} 1"
+      awk -v u="$ups" -F': ' '
+        $1 == "ups.status"      { n = split($2, f, " "); for (i = 1; i <= n; i++) st[f[i]] = 1 }
+        $1 == "battery.charge"  && $2 ~ /^[0-9.]+$/ { printf "ups_battery_charge_percent{ups=\"%s\"} %s\n", u, $2 }
+        $1 == "battery.runtime" && $2 ~ /^[0-9.]+$/ { printf "ups_battery_runtime_seconds{ups=\"%s\"} %s\n", u, $2 }
+        $1 == "ups.load"        && $2 ~ /^[0-9.]+$/ { printf "ups_load_percent{ups=\"%s\"} %s\n", u, $2 }
+        $1 == "input.voltage"   && $2 ~ /^[0-9.]+$/ { printf "ups_input_voltage_volts{ups=\"%s\"} %s\n", u, $2 }
+        END {
+          printf "ups_on_battery{ups=\"%s\"} %d\n", u, ("OB" in st)
+          printf "ups_low_battery{ups=\"%s\"} %d\n", u, ("LB" in st)
+          printf "ups_replace_battery{ups=\"%s\"} %d\n", u, ("RB" in st)
+        }' <<< "$data"
+    done
+  fi
+  echo "ups_metrics_last_run_timestamp $(date +%s)"
+} > "$tmp" && chmod 644 "$tmp" && mv "$tmp" "$out" || rm -f "$tmp"
+EOF
+chmod 755 /usr/local/sbin/ups-metrics
+cat > /etc/systemd/system/ups-metrics.service << 'EOF'
+[Unit]
+Description=UPS state from NUT for Alloy (ups.prom)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ups-metrics
+# no start/finish lines every 30 s in the journal; its warnings and errors still are
+LogLevelMax=notice
+EOF
+cat > /etc/systemd/system/ups-metrics.timer << 'EOF'
+[Unit]
+Description=UPS state from NUT, every 30 s
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+systemctl enable --now ups-metrics.timer
+systemctl start ups-metrics.service || true
+echo "UPS state written every 30 s to ${TEXTFILE_DIR}/ups.prom"
 
 echo ""
 echo "=== Writing Alloy config ==="
@@ -374,6 +463,7 @@ prometheus.scrape "smartctl" {
   targets         = [{"__address__" = "localhost:9633"}]
   forward_to      = [prometheus.relabel.smartctl.receiver]
   scrape_interval = "300s"
+  scrape_timeout  = "60s"
 }
 
 prometheus.relabel "smartctl" {

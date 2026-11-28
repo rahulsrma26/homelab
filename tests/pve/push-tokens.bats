@@ -54,6 +54,10 @@ EOF
     systemd-run --unit=pt-stub python3 /root/stub/stub.py >/dev/null
     # the host's Alloy, as install-exporters.sh sets it up, to the stub (no token yet)
     bash /root/repo/services/monitoring/utils/install-exporters.sh "http://$MON:9090" "http://$MON:3100" > /root/install-exporters.log 2>&1
+    # its UPS check runs on a timer; a host without NUT reports only the run time
+    systemctl is-active --quiet ups-metrics.timer
+    [ "$(grep -vc '^#' /var/lib/node-textfile/ups.prom)" = 1 ]
+    grep -q '^ups_metrics_last_run_timestamp [0-9]' /var/lib/node-textfile/ups.prom
 
     # a real guest: labber from this tree (a git repo of it inside), Docker, Alloy to the stub
     ct "$REAL" $NET.102

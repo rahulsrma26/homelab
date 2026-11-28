@@ -9,6 +9,21 @@
 #   labber-host firewall diff [<id>…]        guests' firewall files: this host against homelab-config
 #   labber-host firewall sync <id>…|--all    put them in place: shows each diff, asks, writes
 #   labber-host update            itself, from homelab's main signed by Forgejo: shows the change, asks
+#   labber-host export <id>       a guest's config normalised (no MACs, volume names, snapshots):
+#                                 the file for homelab-config, to review and commit
+#   labber-host guests diff [<id>…]  each guest against hosts/<host>/guests/<id>.conf in homelab-config:
+#                                 the pct/qm set lines that would put it right, read-only; exit 1 on drift
+#   labber-host host diff         sanoid.conf, cluster.fw, host.fw against hosts/<host>/ in homelab-config, read-only
+#   labber-host create <id>       a new guest from hosts/<host>/guests/<id>.conf: its firewall file first,
+#                                 then pct/qm create (shown, asked), checked in step, started if you say so;
+#                                 a VM from Debian's cloud image ("#@ image", "#@ ip", "#@ gw" lines; its admin
+#                                 vm_admin= with the keys in vm_keys= of the firewall config), cloud-init for
+#                                 its first boot only (the guest agent; then off for good, its settings removed)
+#   labber-host image [<storage>] Debian 13's newest generic cloud image into <storage>:import/ (local),
+#                                 checked against Debian's SHA512SUMS
+#   labber-host check             the host's security settings, read-only: firewall (host, every NIC,
+#                                 the files), Proxmox permissions, sshd, fail2ban, ZFS keys and
+#                                 delegated rights, sanoid; exit 1 on a FAIL
 #
 # Only the guests in /etc/labber-host.conf (yours: "<guest> <ct-id> <owned dataset>…"), only
 # its own @labber-* snapshots, never zfs destroy of anything else, never rollback -r.
@@ -21,7 +36,7 @@
 # last one applied here, every first-parent commit since then signed by Forgejo.
 # Every command shows what it will do and asks (--yes skips the question).
 set -euo pipefail
-VERSION="1.2.1"
+VERSION="1.8.0"
 CONF="${LABBER_HOST_CONF:-/etc/labber-host.conf}"
 STATE="${LABBER_HOST_STATE:-/var/lib/labber-host}"
 PVEDIR="${LABBER_HOST_PVE:-/etc/pve}"
@@ -31,6 +46,8 @@ SYNC_LOCK=/run/lock/labber-sync          # inside the CT: labber sync's (and lab
 FWCONF="${LABBER_HOST_FWCONF:-/etc/labber-host-firewall.conf}"
 MARK="# labber-host: closed for a deployment"
 KEEP_DAYS=7
+VM_WAIT="${LABBER_HOST_VM_WAIT:-900}"      # a VM's first boot (cloud-init), seconds
+IMAGE_BASE="${LABBER_HOST_IMAGE_BASE:-https://cloud.debian.org/images/cloud/trixie}"
 YES=0
 
 die()  { echo "error: $*" >&2; exit 1; }
@@ -239,6 +256,627 @@ do_status() {
     done
 }
 
+# ── check: the host's security settings, read-only ────────────────────────────
+
+# one line per item: ok / WARN (worth a look) / FAIL (a gap to close)
+CK_FAIL=0 CK_WARN=0
+ck_ok()   { echo "ok    $*"; }
+ck_warn() { echo "WARN  $*"; CK_WARN=$((CK_WARN + 1)); }
+ck_fail() { echo "FAIL  $*"; CK_FAIL=$((CK_FAIL + 1)); }
+
+# a guest's own lines (before its first [snapshot] section)
+guest_conf() { sed '/^\[/q' "$1" | grep -v '^\['; }
+
+check_firewall() {
+    if pve-firewall status 2>/dev/null | grep -q 'enabled/running'; then ck_ok "host firewall: running"
+    else ck_fail "host firewall: not running (pve-firewall status: $(pve-firewall status 2>&1 | head -1))"; fi
+    local c="$FWDIR/cluster.fw"
+    if [[ -f "$c" ]] && sed -n '/^\[OPTIONS\]/,/^\[/p' "$c" | grep -qx 'enable: 1'; then ck_ok "cluster.fw: enabled"
+    else ck_fail "cluster.fw: missing or not enabled (the datacenter firewall is off)"; fi
+    if awk '/^\[IPSET admin\]/{f=1; next} /^\[/{f=0} f && $1 ~ /^[0-9]/ {n++} END {exit !n}' "$c" 2>/dev/null; then
+        ck_ok "cluster.fw: an admin IP set with entries"
+    else ck_warn "cluster.fw: no [IPSET admin] with entries (the guests' files refer to +dc/admin)"; fi
+    local f id kind nic bad fw
+    for f in "$PVEDIR"/lxc/*.conf "$PVEDIR"/qemu-server/*.conf; do
+        [[ -e "$f" ]] || continue
+        id=$(basename "$f" .conf); kind=CT; [[ "$f" == */qemu-server/* ]] && kind=VM
+        bad=""
+        while IFS= read -r nic; do
+            [[ "$nic" == *firewall=1* ]] || bad+="${bad:+, }${nic%%:*}"
+        done < <(guest_conf "$f" | grep -E '^net[0-9]+:')
+        [[ -z "$bad" ]] || ck_fail "$kind $id: $bad without firewall=1 (its traffic bypasses its firewall file)"
+        fw="$FWDIR/$id.fw"
+        if [[ ! -f "$fw" ]]; then ck_warn "$kind $id: no firewall file"
+        elif ! sed -n '/^\[OPTIONS\]/,/^\[/p' "$fw" | grep -qx 'enable: 1'; then ck_fail "$kind $id: its firewall file isn't enabled"
+        elif grep -qF "$MARK" "$fw"; then ck_warn "$kind $id: closed by labber-host (labber-host open, or rollback)"
+        elif grep -qE '^IN ACCEPT -log' "$fw"; then ck_warn "$kind $id: firewall in learn mode (a logged catch-all ACCEPT last)"
+        fi
+    done
+    return 0
+}
+
+check_users() {
+    command -v pveum >/dev/null || return 0
+    local line
+    # every permission held by someone other than root@pam, and whether it's read-only
+    while IFS=$'\t' read -r who role path; do
+        [[ -n "$who" ]] || continue
+        if [[ "$role" == PVEAuditor ]]; then ck_ok "Proxmox: $who is read-only ($role on $path)"
+        else ck_warn "Proxmox: $who has $role on $path (still needed?)"; fi
+    done < <(pveum acl list --output-format json 2>/dev/null | python3 -c '
+import json, sys
+for a in json.load(sys.stdin):
+    if a.get("ugid") != "root@pam": print(a.get("ugid", "?"), a.get("roleid", "?"), a.get("path", "?"), sep="\t")')
+    while IFS= read -r line; do
+        if [[ -n "$line" ]]; then ck_warn "Proxmox: user $line has no permissions (left over?)"; fi
+    done < <(pveum user list --output-format json 2>/dev/null | python3 -c '
+import json, subprocess, sys
+users = [u["userid"] for u in json.load(sys.stdin) if u.get("enable", 1) and u["userid"] != "root@pam"]
+acl = json.loads(subprocess.run(["pveum", "acl", "list", "--output-format", "json"], capture_output=True, text=True).stdout or "[]")
+held = {a.get("ugid", "").split("!")[0] for a in acl}
+print("\n".join(u for u in users if u not in held))')
+    return 0
+}
+
+check_ssh() {
+    command -v sshd >/dev/null || return 0
+    local t k want
+    t=$(sshd -T 2>/dev/null) || { ck_warn "sshd -T failed: settings not checked"; return 0; }
+    for k in permitrootlogin passwordauthentication kbdinteractiveauthentication; do
+        want=no
+        if [[ "$(awk -v k="$k" '$1 == k {print $2}' <<< "$t")" == "$want" ]]; then ck_ok "sshd: $k $want"
+        else ck_fail "sshd: $k is $(awk -v k="$k" '$1 == k {print $2}' <<< "$t"), not $want"; fi
+    done
+    if systemctl is-active -q fail2ban 2>/dev/null; then ck_ok "fail2ban: running"
+    else ck_warn "fail2ban: not running (the web UI's password login has no brute-force guard)"; fi
+    return 0
+}
+
+check_zfs() {
+    command -v zfs >/dev/null || return 0
+    local ds st locked=""
+    while IFS=$'\t' read -r ds st; do
+        [[ "$st" == unavailable ]] && locked+="${locked:+ }$ds"
+    done < <(zfs get -H -o name,value -t filesystem,volume keystatus 2>/dev/null)
+    if [[ -n "$locked" ]]; then ck_fail "ZFS: keys not loaded: $locked"; else ck_ok "ZFS: every encryption key loaded"; fi
+    if systemctl cat zfs-unlock.service >/dev/null 2>&1; then
+        if systemctl is-failed -q zfs-unlock.service; then ck_fail "zfs-unlock.service failed (the last boot's unlock)"
+        else ck_ok "zfs-unlock.service: not failed"; fi
+    fi
+    # delegated rights (zfs allow): only what a replication pull needs; its users' keys restricted
+    local who perms extra users=""
+    while IFS=$'\t' read -r ds who perms; do
+        extra=$(tr ',' '\n' <<< "$perms" | grep -vxE 'send|hold|release' | paste -sd, - || true)
+        if [[ -n "$extra" ]]; then ck_fail "ZFS: $who may $extra on $ds (a replication pull needs only send,hold,release)"
+        else ck_ok "ZFS: $who may $perms on $ds"; fi
+        [[ " $users " == *" $who "* ]] || users+=" $who"
+    done < <(zfs list -H -o name -t filesystem,volume 2>/dev/null | while read -r ds; do
+        # only the section for this dataset itself (a child also lists what it inherits)
+        zfs allow "$ds" 2>/dev/null | awk -v ds="$ds" '/^---- Permissions on / {own = ($4 == ds); f = 0; next}
+            /^(Local|Descendent|Local\+Descendent) permissions:/ {f = own; next}
+            /^[^\t ]/ {f = 0} f && $1 == "user" {print ds "\t" $2 "\t" $3}'
+    done)
+    local u home keys
+    for u in $users; do
+        home=$(getent passwd "$u" | cut -d: -f6); keys="$home/.ssh/authorized_keys"
+        [[ -n "$home" && -f "$keys" ]] || { ck_ok "ZFS: $u has no SSH keys"; continue; }
+        if grep -vE '^\s*(#|$)' "$keys" | grep -vqE '^(\S*,)?from="[^"]+"\S*,?restrict|^restrict\S*,from="'; then
+            ck_fail "ZFS: $u's SSH keys aren't all limited (each needs from=\"…\" and restrict)"
+        else ck_ok "ZFS: $u's SSH keys limited (from=, restrict)"; fi
+    done
+    return 0
+}
+
+check_sanoid() {
+    has_sanoid || return 0
+    if systemctl is-active -q sanoid.timer; then ck_ok "sanoid.timer: active"
+    elif compgen -G "$STATE/*.sanoid-paused" >/dev/null; then ck_ok "sanoid.timer: paused for a deployment"
+    else ck_fail "sanoid.timer: stopped and no deployment holds it (no snapshots are taken)"; fi
+    return 0
+}
+
+do_check() {
+    check_firewall; check_users; check_ssh; check_zfs; check_sanoid
+    echo "-- $CK_FAIL failed, $CK_WARN to look at"
+    (( CK_FAIL == 0 ))
+}
+
+# ── export: a guest's config, normalised for homelab-config ───────────────────
+
+# what can't be compared across a rebuild goes: digests, locks, snapshots, generated ids, MACs, and
+# the volume names of disks (storage, size and options stay); keys sorted
+normalise_conf() {
+    python3 -c '
+import re, sys
+kind, src = sys.argv[1], sys.argv[2]
+drop = {"digest", "lock", "vmgenid", "meta", "parent", "snaptime"}
+disk = re.compile(r"^(rootfs|mp\d+|unused\d+|(scsi|virtio|sata|ide)\d+|efidisk\d+|tpmstate\d+)$")
+desc, keys = [], {}
+for line in open(src):
+    line = line.rstrip("\n")
+    if line.startswith("["):              # a snapshot or pending section: the rest is history
+        break
+    if line.startswith("#"):
+        desc.append(line); continue
+    if ":" not in line:
+        continue
+    k, v = line.split(":", 1); v = v.strip()
+    if k in drop or k.startswith("unused"):
+        continue
+    if k == "smbios1":
+        v = ",".join(p for p in v.split(",") if not p.startswith("uuid="))
+        if not v: continue
+    if re.match(r"^net\d+$", k):
+        parts = v.split(",")
+        if kind == "qemu" and "=" in parts[0] and re.match(r"^[0-9A-Fa-f:]{17}$", parts[0].split("=", 1)[1]):
+            parts[0] = parts[0].split("=", 1)[0]          # virtio=BC:24:… → virtio
+        v = ",".join(p for p in parts if not p.startswith(("hwaddr=", "macaddr=")))
+    if disk.match(k):
+        parts = v.split(",")
+        vol = parts[0]
+        if ":" in vol and not vol.startswith("/") and not vol.endswith(":cloudinit") and "/" not in vol.split(":", 1)[1]:
+            parts[0] = vol.split(":", 1)[0]                # enc-nvme:subvol-1011-disk-0 → enc-nvme
+        v = ",".join(parts)
+    keys[k] = v
+for d in desc:
+    print(d)
+print("#@ kind " + kind)
+for k in sorted(keys):
+    print(f"{k}: {keys[k]}")
+' "$1" "$2"
+}
+
+do_export() {
+    local id=$1 f
+    [[ "$id" =~ ^[0-9]+$ ]] || die "not a guest id: $id"
+    if [[ -f "$PVEDIR/lxc/$id.conf" ]]; then f="$PVEDIR/lxc/$id.conf"; normalise_conf lxc "$f"
+    elif [[ -f "$PVEDIR/qemu-server/$id.conf" ]]; then f="$PVEDIR/qemu-server/$id.conf"; normalise_conf qemu "$f"
+    else die "no guest $id on this host"; fi
+}
+
+# ── guests diff: each guest against its file in homelab-config (read-only) ─────
+
+# live (normalised) against the file: per key the pct/qm set line that would put it right, keeping
+# the guest's own MACs; what set can't change is "needs rebuild", disks "needs a look"
+guest_drift() {
+    python3 -c '
+import re, shlex, sys
+kind, gid, live_norm, want_file, live_raw = sys.argv[1:6]
+def parse(text):
+    keys, k_ = {}, None
+    for line in text.splitlines():
+        if line.startswith("#@ kind "): keys["#kind"] = line.split()[-1]; continue
+        if line.startswith("#") or ":" not in line: continue
+        k, v = line.split(":", 1); keys[k] = v.strip()
+    return keys
+live, want = parse(live_norm), parse(open(want_file).read())
+raw = {}
+for line in open(live_raw):
+    if line.startswith("["): break
+    if ":" in line and not line.startswith("#"):
+        k, v = line.split(":", 1); raw[k] = v.strip()
+tool = "pct" if kind == "lxc" else "qm"
+rebuild = {"#kind", "arch", "unprivileged", "ostype"} if kind == "lxc" else {"#kind", "bios", "machine"}
+disk = re.compile(r"^(rootfs|mp\d+|(scsi|virtio|sata|ide)\d+|efidisk\d+|tpmstate\d+)$")
+out = 0
+for k in sorted(set(live) | set(want)):
+    a, b = live.get(k), want.get(k)
+    if a == b: continue
+    out += 1
+    if k in rebuild:
+        name = k.lstrip("#"); print(f"  needs rebuild: {name} is {a!r} here, {b!r} in the file"); continue
+    if disk.match(k) and not (b or a or "").startswith("/"):
+        here, there = a or "(none)", b or "(none)"; print(f"  needs a look (disk {k}): here {here}, in the file {there}"); continue
+    if b is None:
+        print(f"  {tool} set {gid} --delete {k}"); continue
+    v = b
+    if re.match(r"^net\d+$", k) and k in raw:           # keep the guest own MAC address
+        m = re.search(r"(hwaddr=[0-9A-Fa-f:]{17})", raw[k])
+        if kind == "lxc" and m: v += "," + m.group(1)
+        m = re.match(r"^(\w+)=([0-9A-Fa-f:]{17})", raw[k])
+        if kind == "qemu" and m and v.split(",")[0] == m.group(1): v = f"{m.group(1)}={m.group(2)}," + v.split(",", 1)[1]
+    print(f"  {tool} set {gid} --{k} {shlex.quote(v)}")
+sys.exit(1 if out else 0)
+' "$@"
+}
+
+guest_extras() {   # what a file can't say: closed, old labber snapshots, an installer still attached
+    local id=$1 kind=$2 f=$3 snap cut
+    grep -qF "$MARK" "$FWDIR/$id.fw" 2>/dev/null && echo "  closed by labber-host (labber-host open, or rollback)"
+    if [[ $kind == qemu ]] && sed '/^\[/q' "$f" | grep -qE '^(ide|sata|scsi)[0-9]+: [^,]+:iso/[^,]+,media=cdrom'; then
+        echo "  an installer ISO is still attached ($(sed '/^\[/q' "$f" | grep -oE '^(ide|sata|scsi)[0-9]+: [^,]+:iso/[^,]+' | head -1))"
+    fi
+    cut=$(( $(date +%s) - KEEP_DAYS * 86400 ))
+    while IFS=$'\t' read -r snap ctime; do
+        [[ -n "$snap" && "$ctime" -lt "$cut" ]] && echo "  an old labber-host snapshot: $snap"
+    done < <(sed '/^\[/q' "$f" | grep -oE '^(rootfs|mp[0-9]+|(scsi|virtio|sata)[0-9]+): [^,]+' | while read -r _ vol; do
+        ds=$(pvesm path "$vol" 2>/dev/null | sed 's|^/||') || continue
+        [[ -n "$ds" ]] && zfs list -H -t snapshot -o name,creation -p "$ds" 2>/dev/null | grep '@labber-'
+    done)
+    return 0
+}
+
+do_guests_diff() {
+    local from="" ids=() id kind f live drift=0 src
+    while (( $# )); do
+        case "$1" in --from) from=$2; shift 2 ;; *) ids+=("$1"); shift ;; esac
+    done
+    if [[ -n "$from" ]]; then src=$from     # a local folder (tests, or a checkout to look at): read only
+    else
+        local branch; branch=$(fwconf branch)
+        FWHOST=$(fwconf host); FWHOST=${FWHOST:-$(hostname -s)}
+        fetch_signed "$(fwconf repo)" "${branch:-main}"
+        src="$FWTMP/r/hosts/$FWHOST/guests"
+        info "homelab-config $(git -C "$FWTMP/r" rev-parse --short HEAD) (signed by Forgejo), hosts/$FWHOST/guests/"
+    fi
+    [[ -d "$src" ]] || die "no guest files at $src"
+    if (( ${#ids[@]} == 0 )); then
+        mapfile -t ids < <({ ls "$src"; ls "$PVEDIR/lxc" "$PVEDIR/qemu-server" 2>/dev/null; } | sed -n 's/^\([0-9][0-9]*\)\.conf$/\1/p' | sort -un)
+    fi
+    for id in "${ids[@]}"; do
+        [[ "$id" =~ ^[0-9]+$ ]] || die "not a guest id: $id"
+        if [[ -f "$PVEDIR/lxc/$id.conf" ]]; then kind=lxc f="$PVEDIR/lxc/$id.conf"
+        elif [[ -f "$PVEDIR/qemu-server/$id.conf" ]]; then kind=qemu f="$PVEDIR/qemu-server/$id.conf"
+        else kind="" f=""; fi
+        if [[ ! -f "$src/$id.conf" && -z "$f" ]]; then echo "$id: unknown (no guest here, no file)"; drift=1; continue; fi
+        if [[ ! -f "$src/$id.conf" ]]; then echo "$id: no guest file (labber-host export $id, then a PR)"; drift=1; continue; fi
+        if [[ -z "$f" ]]; then echo "$id: in the repo, not on this host"; drift=1; continue; fi
+        live=$(normalise_conf "$kind" "$f")
+        if out=$(guest_drift "$kind" "$id" "$live" "$src/$id.conf" "$f"); then echo "$id: in step"
+        else echo "$id: differs"; echo "$out"; drift=1; fi
+        guest_extras "$id" "$kind" "$f"
+    done
+    return "$drift"
+}
+
+# ── host diff: the host's own files against hosts/<host>/ in homelab-config (read-only) ──
+
+# compared without comments, blank lines and indentation (sanoid.conf is indented by habit)
+host_norm() { sed -e 's/#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/[[:space:]]*=[[:space:]]*/ = /' "$1" | grep -v '^$'; }
+
+do_host_diff() {
+    local from="" src name live differ=0
+    [[ "${1:-}" == --from ]] && from=$2
+    if [[ -n "$from" ]]; then src=$from
+    else
+        local branch; branch=$(fwconf branch)
+        FWHOST=$(fwconf host); FWHOST=${FWHOST:-$(hostname -s)}
+        fetch_signed "$(fwconf repo)" "${branch:-main}"
+        src="$FWTMP/r/hosts/$FWHOST"
+        info "homelab-config $(git -C "$FWTMP/r" rev-parse --short HEAD) (signed by Forgejo), hosts/$FWHOST/"
+    fi
+    for name in sanoid.conf cluster.fw host.fw; do
+        case $name in
+            sanoid.conf) live="${LABBER_HOST_SANOID_CONF:-/etc/sanoid/sanoid.conf}" ;;
+            cluster.fw)  live="$FWDIR/cluster.fw" ;;
+            host.fw)     live="$PVEDIR/nodes/$(hostname -s)/host.fw" ;;    # this node's own rules
+        esac
+        if [[ ! -f "$src/$name" ]]; then
+            [[ -f "$live" ]] && echo "$name: not in the repo (hosts/<host>/$name: copy $live there in a PR)"
+            continue
+        fi
+        if [[ ! -f "$live" ]]; then echo "$name: in the repo, missing here ($live)"; differ=1; continue; fi
+        if diff -q <(host_norm "$src/$name") <(host_norm "$live") >/dev/null; then echo "$name: in step"
+        else
+            echo "$name: differs (- the repo, + this host):"
+            diff -u <(host_norm "$src/$name") <(host_norm "$live") | tail -n +3 | sed 's/^/  /'
+            differ=1
+        fi
+    done
+    return "$differ"
+}
+
+# ── create: a new guest from hosts/<host>/guests/<id>.conf (homelab-config's signed main) ──
+
+# the guest file → what pct/qm create needs, as files in <dir>: args (one per line), raw (lines
+# create can't take: descriptions, lxc.*), template, storages, binds; disks "stor,…,size=32G" →
+# "stor:32,…". A VM (Debian cloud image): image, ip, gw, dns; its boot disk is imported from the
+# image ("stor:0,import-from=…") and grown afterwards (bootdisk, bootsize in G)
+create_plan() {
+    python3 -c '
+import os, re, sys
+src, out = sys.argv[1], sys.argv[2]
+kind = tmpl = image = ip = gw = dns = None; args, raw, stor, binds, disks, boot = [], [], set(), [], [], ""
+lines = [l.rstrip("\n") for l in open(src)]
+for line in lines:
+    if line.startswith("#@ kind "): kind = line.split()[-1]
+    if line.startswith("boot:"): boot = line.split(":", 1)[1].strip()
+qemu = kind == "qemu"
+disk = re.compile(r"^((scsi|virtio|sata|ide)\d+|efidisk\d+|tpmstate\d+)$" if qemu else r"^(rootfs|mp\d+)$")
+# a VM boots from the first disk in its boot order (else its first disk): that one is the image
+order = [d for d in re.sub(r"^.*order=", "", boot).split(",")[0].split(";") if d] if "order=" in boot else []
+for line in lines:
+    if line.startswith("#@ kind "): continue
+    if line.startswith("#@ template "): tmpl = line.split()[-1]; continue
+    if line.startswith("#@ image "): image = line.split()[-1]; continue
+    if line.startswith("#@ ip "): ip = line.split()[-1]; continue
+    if line.startswith("#@ gw "): gw = line.split()[-1]; continue
+    if line.startswith("#@ dns "): dns = line.split()[-1]; continue
+    if line.startswith("#@"): continue
+    if line.startswith("#"): raw.append(line); continue
+    if ":" not in line: continue
+    k, v = line.split(":", 1); k, v = k.strip(), v.strip()
+    if k.startswith("lxc."): raw.append(f"{k}: {v}"); continue
+    if disk.match(k):
+        parts = v.split(",")
+        if qemu and "media=cdrom" in parts: sys.exit(f"{k}: a CD drive (an installer?) has no place in a VM made from the image: {v}")
+        if parts[0].startswith("/"):
+            if not qemu: binds.append(parts[0])
+        else:
+            size = next((p for p in parts if p.startswith("size=")), None)
+            m = re.match(r"^size=(\d+(?:\.\d+)?)([MGT])$", size or "")
+            if not m: sys.exit(f"{k}: needs a size in M, G or T (size=32G): {v}")
+            n = float(m.group(1)) * {"M": 1 / 1024, "G": 1, "T": 1024}[m.group(2)]
+            stor.add(parts[0])
+            rest = [p for p in parts[1:] if not p.startswith("size=")]
+            if qemu and k.startswith(("efidisk", "tpmstate")):
+                v = ",".join([f"{parts[0]}:1"] + rest)          # a fixed size: Proxmox picks it
+            else:
+                v = ",".join([f"{parts[0]}:{n:g}"] + rest); disks.append((k, n))
+    args += [f"--{k}", v]
+if qemu:
+    if not image: sys.exit("no \"#@ image <volid>\" line (labber-host image downloads one: local:import/debian-13-generic-amd64-….qcow2)")
+    if not ip or not re.match(r"^\d+\.\d+\.\d+\.\d+/\d+$", ip): sys.exit("no \"#@ ip <address>/<prefix>\" line (cloud-init sets it; the VM config does not carry it)")
+    if not gw or not re.match(r"^\d+\.\d+\.\d+\.\d+$", gw): sys.exit("no \"#@ gw <address>\" line")
+    if not disks: sys.exit("no disk to put the image on (virtio0: <storage>,size=32G)")
+    bootdisk = next((d for d in order if d in dict(disks)), disks[0][0])
+    agent = next((a for a in zip(args[::2], args[1::2]) if a[0] == "--agent"), (None, "0"))[1]
+    if not re.match(r"^(1|enabled=1)", agent): sys.exit("needs \"agent: 1\": create waits for the guest agent on the first boot")
+    if any(a == "--ide2" for a in args[::2]): sys.exit("ide2 is where create puts the cloud-init drive for the first boot: use another slot")
+    i = args.index(f"--{bootdisk}") + 1
+    st, *rest = args[i].split(","); st = st.split(":")[0]
+    args[i] = ",".join([f"{st}:0", f"import-from={image}"] + rest)
+    w0 = dict(disks)[bootdisk]
+    open(os.path.join(out, "bootdisk"), "w").write(f"{bootdisk}\n{w0:g}\n")
+w = lambda n, items: open(os.path.join(out, n), "w").write("".join(f"{i}\n" for i in items))
+w("kind", [kind or ""]); w("template", [tmpl or ""]); w("args", args); w("raw", raw)
+w("storages", sorted(stor)); w("binds", binds)
+w("image", [image or ""]); w("ip", [ip or ""]); w("gw", [gw or ""]); w("dns", [dns or gw or ""])
+' "$1" "$2"
+}
+
+do_create() {
+    local id=${1:-} f fw dir kind tmpl p s b args=() raw had_fw=0
+    [[ "$id" =~ ^[0-9]+$ ]] || die "create <guest id>"
+    fw_guest "$id" && die "guest $id already exists on this host: create never touches an existing guest (guests diff $id)"
+    local branch; branch=$(fwconf branch)
+    FWHOST=$(fwconf host); FWHOST=${FWHOST:-$(hostname -s)}
+    fetch_signed "$(fwconf repo)" "${branch:-main}"
+    info "homelab-config $(git -C "$FWTMP/r" rev-parse --short HEAD) (signed by Forgejo), hosts/$FWHOST/guests/$id.conf"
+    f="$FWTMP/r/hosts/$FWHOST/guests/$id.conf"; fw="$FWTMP/r/firewall/$FWHOST/$id.fw"
+    [[ -f "$f" ]] || die "no hosts/$FWHOST/guests/$id.conf in homelab-config's main (its PR merged?)"
+    [[ -f "$fw" ]] || die "no firewall/$FWHOST/$id.fw in homelab-config's main: a guest is only created with its firewall"
+    dir="$FWTMP/plan"; mkdir -p "$dir"
+    create_plan "$f" "$dir" || die "$id.conf: can't be turned into a create (above)"
+    kind=$(cat "$dir/kind")
+    case "$kind" in
+        lxc)
+            tmpl=$(cat "$dir/template")
+            [[ -n "$tmpl" ]] || die "$id.conf has no \"#@ template <volid>\" line (e.g. local:vztmpl/debian-13-standard_…_amd64.tar.zst)"
+            if ! p=$(pvesm path "$tmpl" 2>/dev/null) || [[ ! -f "$p" ]]; then
+                echo "templates on this host: $(pvesm list local --content vztmpl 2>/dev/null | awk 'NR>1 {print $1}' | paste -sd' ' -)" >&2
+                die "template $tmpl isn't here: pveam update && pveam download ${tmpl%%:*} ${tmpl##*/}"
+            fi ;;
+        qemu) vm_checks "$dir" ;;
+        *) die "$id.conf: \"#@ kind lxc\" or \"#@ kind qemu\" missing" ;;
+    esac
+    while read -r s; do
+        [[ -z "$s" ]] && continue
+        [[ "$(pvesm status --storage "$s" 2>/dev/null | awk 'NR==2 {print $3}')" == active ]] \
+            || die "storage $s isn't active here (locked, or not on this host): nothing created"
+        local pool; pool=$(pvesh get "/storage/$s" --output-format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("pool",""))' || true)
+        if [[ -n "$pool" && "$(zfs get -H -o value keystatus "$pool" 2>/dev/null)" == unavailable ]]; then
+            die "storage $s: $pool is locked (its key isn't loaded): nothing created"
+        fi
+    done < "$dir/storages"
+    while read -r b; do
+        [[ -z "$b" ]] && continue
+        [[ -d "$b" ]] || die "bind mount $b doesn't exist here: nothing created"
+        if zfs list -H -o mountpoint,mounted 2>/dev/null | awk -v p="$b" '$1 == p && $2 == "no" {f=1} END {exit !f}'; then
+            die "bind mount $b: its dataset isn't mounted (locked?): nothing created"
+        fi
+    done < "$dir/binds"
+    mapfile -t args < "$dir/args"; raw=$(cat "$dir/raw")
+
+    if [[ -f "$FWDIR/$id.fw" ]]; then
+        had_fw=1
+        echo "a firewall file for $id is already here (from an earlier guest?); it's replaced:"
+        diff -u --label "host $id.fw" --label "repo $id.fw" "$FWDIR/$id.fw" "$fw" | sed 's/^/    /' || true
+    else
+        echo "firewall/$FWHOST/$id.fw → $FWDIR/$id.fw (written first, before the guest exists):"
+        sed 's/^/    /' "$fw"
+    fi
+    [[ "$kind" == qemu ]] && { vm_create "$id" "$f" "$fw" "$had_fw" "$dir"; return; }
+    echo "then:"
+    echo "    pct create $id $tmpl $(shown "${args[@]}")--start 0"
+    [[ -z "$raw" ]] || { echo "and in its config (pct can't set these):"; sed 's/^/    /' <<< "$raw"; }
+    ask "create CT $id?" || die "nothing changed"
+
+    cp "$fw" "$FWDIR/$id.fw.new" && mv "$FWDIR/$id.fw.new" "$FWDIR/$id.fw"
+    if ! pct create "$id" "$tmpl" "${args[@]}" --start 0 >/dev/null; then
+        (( had_fw )) || rm -f "$FWDIR/$id.fw"
+        die "pct create failed (above): no guest $id"
+    fi
+    local conf="$PVEDIR/lxc/$id.conf"
+    put_raw "$conf" "$raw"
+    echo "✓ CT $id created (not started)"
+    local out
+    if ! out=$(guest_drift lxc "$id" "$(normalise_conf lxc "$conf")" "$f" "$conf"); then
+        echo "$out"
+        die "CT $id doesn't match its file (above): left stopped; look before starting it"
+    fi
+    echo "✓ guests diff $id: in step"
+    fetched_ok
+    if ask "start CT $id?"; then pct start "$id"; echo "✓ CT $id running"; fi
+    echo "next: labber setup inside it (pct enter $id)"
+}
+
+# args as a shell would need them, so the shown command reads like the docs
+shown() {
+    local x out=""
+    for x in "$@"; do
+        if [[ "$x" =~ ^[A-Za-z0-9_./:=,@%+-]+$ ]]; then out+="$x "; else out+="${x@Q} "; fi
+    done
+    printf '%s' "$out"
+}
+
+# lines create can't set (descriptions on top, lxc.* below) into a new guest's config
+put_raw() {
+    local conf=$1 raw=$2
+    [[ -n "$raw" ]] || return 0
+    { grep '^#' <<< "$raw" || true; cat "$conf"; grep -v '^#' <<< "$raw" || true; } > "$conf.new"
+    cat "$conf.new" > "$conf"; rm -f "$conf.new"
+}
+
+# ── create, a VM: Debian's cloud image + cloud-init for the first boot only ──
+
+VM_SNIPPET=labber-host-debian.yaml
+# the first boot's extras (vendor data): the guest agent, then cloud-init off for good
+VM_VENDOR='#cloud-config
+package_update: true
+packages: [qemu-guest-agent]
+runcmd:
+  - systemctl enable --now qemu-guest-agent
+  - touch /etc/cloud/cloud-init.disabled'
+
+# <storage> <field>: a field of its definition (content, path), empty if none
+stor_field() { pvesh get "/storage/$1" --output-format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1],""))' "$2" || true; }
+
+# what a VM needs besides the storages: the image, the admin and keys, the snippets content type
+vm_checks() {
+    local dir=$1 img p istor admin keys bootsize vsize
+    img=$(cat "$dir/image"); istor=${img%%:*}
+    if ! p=$(pvesm path "$img" 2>/dev/null) || [[ ! -f "$p" ]]; then
+        echo "images on this host: $(pvesm list "$istor" --content import 2>/dev/null | awk 'NR>1 {print $1}' | paste -sd' ' -)" >&2
+        die "image $img isn't here: labber-host image $istor (then put the name it prints in the guest file)"
+    fi
+    admin=$(fwconf vm_admin); keys=$(fwconf vm_keys)
+    [[ -n "$admin" && -n "$keys" ]] || die "$FWCONF needs vm_admin=<the VM's admin user> and vm_keys=<a file of SSH public keys for it>"
+    [[ "$admin" =~ ^[a-z_][a-z0-9_-]*$ ]] || die "vm_admin=$admin isn't a user name"
+    grep -qsE '^(ssh-|ecdsa-|sk-)' "$keys" || die "vm_keys=$keys: no SSH public keys in it"
+    grep -q PRIVATE "$keys" && die "vm_keys=$keys holds a private key: public keys only"
+    [[ ",$(stor_field "$istor" content)," == *,snippets,* ]] \
+        || die "storage $istor doesn't hold snippets (the first boot's extras): labber-host image $istor adds it"
+    bootsize=$(sed -n 2p "$dir/bootdisk")
+    vsize=$(qemu-img info --output=json "$p" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])') \
+        || die "image $img: qemu-img can't read it"
+    python3 -c 'import sys; sys.exit(float(sys.argv[1]) * 1024**3 < int(sys.argv[2]))' "$bootsize" "$vsize" \
+        || die "$(sed -n 1p "$dir/bootdisk"): ${bootsize}G is smaller than the image ($((vsize / 1024 / 1024 / 1024))G)"
+}
+
+# shows the plan, asks, creates, runs the first boot, takes cloud-init off, checks it's in step
+vm_create() {
+    local id=$1 f=$2 fw=$3 had_fw=$4 dir=$5 args raw img istor admin keys ip gw dns bootdisk size bs ci
+    mapfile -t args < "$dir/args"; raw=$(cat "$dir/raw")
+    img=$(cat "$dir/image"); istor=${img%%:*}; ip=$(cat "$dir/ip"); gw=$(cat "$dir/gw"); dns=$(cat "$dir/dns")
+    admin=$(fwconf vm_admin); keys=$(fwconf vm_keys)
+    bootdisk=$(sed -n 1p "$dir/bootdisk"); size=$(sed -n 2p "$dir/bootdisk")
+    bs=$(grep -A1 -x -- "--$bootdisk" "$dir/args" | tail -1 | cut -d: -f1)
+    ci=(--ide2 "$bs:cloudinit" --ciuser "$admin" --sshkeys "$keys" --ipconfig0 "ip=$ip,gw=$gw"
+        --nameserver "$dns" --cicustom "vendor=$istor:snippets/$VM_SNIPPET")
+    echo "then:"
+    echo "    qm create $id $(shown "${args[@]}" "${ci[@]}")"
+    echo "    qm disk resize $id $bootdisk ${size}G"
+    echo "    the first boot: cloud-init makes $admin (the keys in $keys, no password), the hostname,"
+    echo "    $ip via $gw, DNS $dns; installs the guest agent and switches itself off for good"
+    echo "    (up to $((VM_WAIT / 60)) min); shut down, qm set $id --delete ide2,cicustom,ciuser,sshkeys,ipconfig0,nameserver"
+    [[ -z "$raw" ]] || { echo "and in its config (qm can't set these):"; sed 's/^/    /' <<< "$raw"; }
+    ask "create VM $id?" || die "nothing changed"
+
+    cp "$fw" "$FWDIR/$id.fw.new" && mv "$FWDIR/$id.fw.new" "$FWDIR/$id.fw"
+    p="$(stor_field "$istor" path)/snippets/$VM_SNIPPET"; mkdir -p "$(dirname "$p")"
+    printf '%s\n' "$VM_VENDOR" > "$p.new" && mv "$p.new" "$p"
+    if ! qm create "$id" "${args[@]}" "${ci[@]}" >/dev/null; then
+        fw_guest "$id" && die "qm create failed (above), but VM $id exists: look at it (qm destroy $id --purge to start over)"
+        (( had_fw )) || rm -f "$FWDIR/$id.fw"
+        die "qm create failed (above): no guest $id"
+    fi
+    local conf="$PVEDIR/qemu-server/$id.conf"
+    vm_fail() { die "VM $id: $*: left as it is to look at (its console; to start over: qm stop $id; qm destroy $id --purge)"; }
+    put_raw "$conf" "$raw"
+    qm disk resize "$id" "$bootdisk" "${size}G" >/dev/null || vm_fail "growing $bootdisk to ${size}G failed"
+    echo "✓ VM $id created; the first boot…"
+    qm start "$id" >/dev/null || vm_fail "it doesn't start"
+    local end=$((SECONDS + VM_WAIT)) st=""
+    until qm agent "$id" ping >/dev/null 2>&1; do
+        (( SECONDS < end )) || vm_fail "no guest agent after $((VM_WAIT / 60)) min (cloud-init still running, or no network?)"
+        sleep 5
+    done
+    # the agent starts near the end of cloud-init's last stage: wait for the rest of it (its own
+    # status only says "disabled" by then)
+    while :; do
+        st=$(vm_exec "$id" systemctl is-active cloud-final.service || true)
+        [[ "$st" == active* ]] && break
+        [[ "$st" == failed* ]] && vm_fail "cloud-init's last stage failed (cloud-init status --long and journalctl -u cloud-final inside)"
+        (( SECONDS < end )) || vm_fail "cloud-init not done after $((VM_WAIT / 60)) min (cloud-final: ${st:-?})"
+        sleep 5
+    done
+    vm_exec "$id" test -e /etc/cloud/cloud-init.disabled >/dev/null || vm_fail "cloud-init didn't switch itself off"
+    echo "✓ first boot done ($((SECONDS - end + VM_WAIT)) s): $(vm_exec "$id" hostname || true), cloud-init off inside"
+    qm shutdown "$id" --timeout 300 >/dev/null || vm_fail "it doesn't shut down"
+    qm set "$id" --delete ide2,cicustom,ciuser,sshkeys,ipconfig0,nameserver >/dev/null || vm_fail "taking the cloud-init settings off failed"
+    echo "✓ cloud-init settings and drive taken off (the address and keys stay inside)"
+    local out
+    if ! out=$(guest_drift qemu "$id" "$(normalise_conf qemu "$conf")" "$f" "$conf"); then
+        echo "$out"
+        die "VM $id doesn't match its file (above): left stopped; look before starting it"
+    fi
+    echo "✓ guests diff $id: in step"
+    fetched_ok
+    if ask "start VM $id?"; then qm start "$id" >/dev/null; echo "✓ VM $id running"; fi
+    echo "next: ssh $admin@${ip%/*}, then labber setup --virt vm …; the console has no password"
+    echo "      until you set one inside: sudo passwd $admin"
+}
+
+# a command in the VM through its guest agent: its output; its exit code
+vm_exec() {
+    local id=$1; shift
+    qm guest exec "$id" --timeout 60 -- "$@" 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin); sys.stdout.write(d.get("out-data", "")); sys.exit(d.get("exitcode", 1))'
+}
+
+# ── image: Debian's cloud image (generic: the full kernel, for a desktop and passthrough) ──
+
+# the newest dated build into <storage>:import/, checked against Debian's SHA512SUMS (HTTPS: Debian
+# doesn't sign its cloud images); the storage gets the import and snippets content types (asked)
+do_image() {
+    local stor=${1:-local} content add=() ver name p want
+    [[ "$stor" =~ ^[A-Za-z0-9_.-]+$ ]] || die "image [<storage>]"
+    command -v curl >/dev/null || die "needs curl: apt install curl"
+    p=$(stor_field "$stor" path)
+    [[ -n "$p" ]] || die "storage $stor can't hold images (a directory storage, e.g. local)"
+    p="$p/import/x.qcow2"; content=$(stor_field "$stor" content)
+    [[ ",$content," == *,import,* ]] || add+=(import)
+    [[ ",$content," == *,snippets,* ]] || add+=(snippets)
+    if (( ${#add[@]} )); then
+        echo "storage $stor holds $content; VMs from the image need import and snippets as well:"
+        echo "    pvesm set $stor --content $content,$(IFS=,; echo "${add[*]}")"
+        ask "change storage $stor?" || die "nothing changed"
+        pvesm set "$stor" --content "$content,$(IFS=,; echo "${add[*]}")"
+    fi
+    ver=$(curl -fsSL "$IMAGE_BASE/" | grep -o 'href="[0-9]\{8\}-[0-9]*/"' | cut -d'"' -f2 | tr -d / | sort -V | tail -1 || true)
+    [[ -n "$ver" ]] || die "can't read $IMAGE_BASE/"
+    name="debian-13-generic-amd64-$ver.qcow2"
+    p="$(dirname "$p")/$name"
+    if [[ -f "$p" ]]; then
+        echo "✓ already here: $stor:import/$name (the newest)"
+    else
+        want=$(curl -fsSL "$IMAGE_BASE/$ver/SHA512SUMS" | awk -v n="$name" '$2 == n {print $1}') || true
+        [[ "$want" =~ ^[0-9a-f]{128}$ ]] || die "no checksum for $name in $IMAGE_BASE/$ver/SHA512SUMS"
+        ask "download $name (about 450 MB) into $(dirname "$p")?" || die "nothing changed"
+        mkdir -p "$(dirname "$p")"
+        local prog=-sS; [[ -t 2 ]] && prog=--progress-bar
+        curl -fL "$prog" -o "$p.part" "$IMAGE_BASE/$ver/$name" || { rm -f "$p.part"; die "download failed"; }
+        echo "$want  $p.part" | sha512sum -c --quiet >/dev/null 2>&1 || { rm -f "$p.part"; die "$name doesn't match Debian's checksum: deleted"; }
+        mv "$p.part" "$p"
+        echo "✓ $stor:import/$name (checksum matches Debian's)"
+    fi
+    echo "in a guest file: #@ image $stor:import/$name"
+    local old; old=$(pvesm list "$stor" --content import 2>/dev/null | awk 'NR>1 {print $1}' | grep 'debian-13-generic-amd64-' | grep -vF "$name" || true)
+    [[ -z "$old" ]] || echo "older ones here (delete with pvesm free once no guest file names them): $(paste -sd' ' - <<< "$old")"
+}
+
 # ── firewall: the guests' files from homelab-config ────────────────────────────
 
 # key=value from the firewall config (read, never sourced)
@@ -354,7 +992,7 @@ do_update() {
     [[ "$(printf '%s\n%s\n' "$VERSION" "$nv" | sort -V | tail -1)" == "$nv" ]] \
         || die "$nv is older than $VERSION: only forward (reinstall by hand to go back)"
     echo "changes to labber/labber-host (newest first):"
-    git -C "$FWTMP/r" log --format='  %h %as %s' -- labber/labber-host | head -10 | cut -c1-110
+    git -C "$FWTMP/r" log -10 --format='  %h %as %s' -- labber/labber-host | cut -c1-110   # -10, not head: git killed by SIGPIPE ends the script (pipefail)
     echo "  ($(diff "$self" "$new" | grep -c '^[<>]') lines differ)"
     ask "replace $self with $nv?" || die "nothing changed"
     install -m 755 "$new" "$self.new" && mv "$self.new" "$self"
@@ -365,10 +1003,22 @@ do_update() {
 [[ "${1:-}" == --yes ]] && { YES=1; shift; }
 case "${1:-}" in
     version) echo "labber-host $VERSION"; exit 0 ;;
-    ""|-h|--help|help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    ""|-h|--help|help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 (( EUID == 0 )) || die "labber-host runs as root on the Proxmox host"
 if [[ "${1:-}" == update ]]; then do_update; exit 0; fi
+if [[ "${1:-}" == check ]]; then do_check; exit; fi
+if [[ "${1:-}" == export ]]; then do_export "${2:?export <guest id>}"; exit 0; fi
+if [[ "${1:-}" == create ]]; then do_create "${2:-}"; exit 0; fi
+if [[ "${1:-}" == image ]]; then do_image "${2:-}"; exit 0; fi
+if [[ "${1:-}" == host ]]; then
+    [[ "${2:-}" == diff ]] || die "host diff [--from <dir>]"
+    do_host_diff "${@:3}"; exit
+fi
+if [[ "${1:-}" == guests ]]; then
+    [[ "${2:-}" == diff ]] || die "guests diff [--from <dir>] [<id>…]"
+    do_guests_diff "${@:3}"; exit
+fi
 if [[ "${1:-}" == firewall ]]; then
     for a in "${@:3}"; do [[ "$a" =~ ^[0-9]+$ || "$a" == --all ]] || die "not a guest id: $a"; done
     case "${2:-}" in
@@ -384,5 +1034,5 @@ case "${1:-}" in
     rollback) do_rollback "${2:?guest}" ;;
     open)     do_open "${2:?guest}" ;;
     status)   do_status "${2:-}" ;;
-    *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    *) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

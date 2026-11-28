@@ -23,7 +23,7 @@ import rules  # noqa: E402
 
 CONF_FILE = os.environ.get('GATEKEEPER_CONF', '/etc/gatekeeper/gatekeeper.conf')
 ADVISORY = []          # (container, metric, ratio) of the last promotion's regression check
-STATUS = {'why': '', 'eta': 0, 'prs': {}}   # what this run saw, for the Pipeline dashboard
+STATUS = {'why': '', 'eta': 0, 'prs': {}, 'dev': ''}   # what this run saw, for the Pipeline dashboard
 
 
 def read_kv(path):
@@ -64,6 +64,13 @@ def ci_ok(r, sha):
     if C.get('require_ci', 'yes') != 'yes': return True
     st, s = api('GET', f'{repo_path(r)}/commits/{sha}/status')
     return st == 200 and s.get('state') == 'success' and s.get('total_count', 0) > 0
+
+def ci_state(r, sha):
+    """1 passed, -1 failed, 0 running or not started"""
+    st, s = api('GET', f'{repo_path(r)}/commits/{sha}/status')
+    if st != 200: return 0
+    if s.get('state') == 'success' and s.get('total_count', 0) > 0: return 1
+    return -1 if s.get('state') in ('failure', 'error') else 0
 
 def raw_file(r, branch, path):
     st, t = api('GET', f'{repo_path(r)}/raw/{urllib.parse.quote(path)}?ref={branch}', raw=True)
@@ -106,6 +113,43 @@ def move(r, branch, sha):
 def changed_files(r, a, b):
     path = clone(r)
     return git('-C', path, 'diff', '--name-only', a, b).stdout.split()
+
+
+MERGE = re.compile(r"^Merge pull request '(.*)' \(#(\d+)\) from ")
+
+def pending(r, branch, *behind):
+    """The merges on <branch> that none of <behind> has, newest first: (count, [(time, pr, title)] ≤ 15)"""
+    path = clone(r)
+    ex = [f'^{b}' for b in behind]
+    n = int(git('-C', path, 'rev-list', '--count', '--first-parent', branch, *ex).stdout or 0)
+    out = git('-C', path, 'log', '--first-parent', '-15', '--format=%ct%x09%s', branch, *ex).stdout
+    items = []
+    for line in out.splitlines():
+        t, subj = line.split('\t', 1); m = MERGE.match(subj)
+        items.append((int(t), m[2] if m else '', m[1] if m else subj))
+    return n, items
+
+def pipeline_metrics():
+    """What each stage holds and what moves it next, for the Pipeline dashboard: on dev and on
+    neither canary nor main (the config lane takes config straight to main), on canary not on main."""
+    esc = lambda t: re.sub(r'["\\\n]', ' ', t)[:100]
+    lines = [f'gatekeeper_evidence_window_seconds {seconds(C.get("evidence_window", "2h"))}']
+    dev_waits = False
+    for r in ('homelab', 'config'):
+        for stage, branch, behind in (('dev', 'dev', ('canary', 'main')), ('canary', 'canary', ('main',))):
+            n, items = pending(r, branch, *behind)
+            lines.append(f'gatekeeper_changes{{repo="{r}",stage="{stage}"}} {n}')
+            lines += [f'gatekeeper_change_info{{repo="{r}",stage="{stage}",pr="{pr}",title="{esc(title)}"}} {t}' for t, pr, title in items]
+            if stage == 'dev' and n:
+                dev_waits = True
+                lines.append(f'gatekeeper_dev_ci{{repo="{r}"}} {ci_state(r, head(r, "dev"))}')
+    if dev_waits and not STATUS['dev']:
+        ci = [l for l in lines if l.startswith('gatekeeper_dev_ci')]
+        STATUS['dev'] = ('CI failed on dev: fix it or revert' if any(l.endswith(' -1') for l in ci) else
+                         'CI is running on dev: moves on the first run after it passes' if any(l.endswith(' 0') for l in ci) else
+                         'moves at the next run (every 2 min)')
+    lines.append(f'gatekeeper_dev_status{{why="{esc(STATUS["dev"] or "nothing waits on dev")}"}} 1')
+    return lines
 
 
 # ── release records ────────────────────────────────────────────────────────────
@@ -391,6 +435,7 @@ def promote():
     if canary_due and hl['canary'] != hl['main'] and cf['dev'] in (cf['canary'], cf['main']) \
             and rules.quick_lane(changed_files('homelab', hl['canary'], hl['dev']), groups_policy(), display_policy()):
         log('dev adds only dashboards/docs/by-hand templates: the canary keeps its release and clock')
+        STATUS['dev'] = 'only dashboards, docs or by-hand templates: they reach main with the release under test'
         canary_due = False
     if canary_due and ci_ok('homelab', hl['dev']) and ci_ok('config', cf['dev']):
         move('homelab', 'canary', hl['dev']); move('config', 'canary', cf['dev'])
@@ -499,6 +544,8 @@ def write_metrics(ok):
             lines += [f'gatekeeper_record_seq{{stage="{st}"}} {r["seq"]}', f'gatekeeper_record_timestamp{{stage="{st}"}} {r["time"]}',
                       f'gatekeeper_record_wave{{stage="{st}"}} {r["wave"]}']
     except Exception: pass
+    try: lines += pipeline_metrics()
+    except Exception as e: log(f'pipeline metrics: {e}'.replace(token(), '***'))
     if hl_c == hl_m and not (cf_c != cf_m and is_ancestor(clone('config'), cf_m, cf_c)):
         STATUS['why'] = STATUS['why'] or 'nothing waits: main has what the canary has'
     why = re.sub(r'["\\\n]', ' ', STATUS['why'] or 'unknown')[:200]
@@ -525,4 +572,6 @@ def main():
     return 0 if ok else 1
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--pipeline-metrics']:      # read-only: prints them, moves and writes nothing
+        print('\n'.join(pipeline_metrics())); sys.exit(0)
     sys.exit(main())

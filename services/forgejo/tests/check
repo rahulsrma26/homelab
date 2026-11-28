@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+# Verify the seeded data: the repo, its file at the seeded commit, the issue; the commit history kept.
+import sys
+sys.path.insert(0, __file__.rsplit('/', 1)[0]); from _api import call, wait_ready, USER
+wait_ready()
+repo = call(f'/repos/{USER}/labseed')
+assert repo['private'] is True, 'the repo is no longer private'
+raw = call(f'/repos/{USER}/labseed/raw/seed.txt?ref=main')
+assert raw == 'labseed quokka\n', f'seed.txt: {raw!r}'
+commits = [c['commit']['message'].strip() for c in call(f'/repos/{USER}/labseed/commits?sha=main')]
+assert 'labseed: a file' in commits, f'commits: {commits}'
+issues = [i['title'] for i in call(f'/repos/{USER}/labseed/issues?state=all&type=issues')]
+assert issues == ['labseed pangolin'], f'issues: {issues}'
+print('check: the private repo, its file, history and issue')

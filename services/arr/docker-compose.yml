@@ -1,0 +1,220 @@
+# arr stack — Seerr (requests) → Sonarr / Radarr (TV / films) → Prowlarr (indexers, FlareSolverr
+# for Cloudflare-protected ones) → qBittorrent and/or rdtclient (Real-Debrid); Bazarr (subtitles),
+# Profilarr (quality profiles and custom formats synced into Sonarr / Radarr).
+# qBittorrent only through the VPN (gluetun), or not at all; the rest talk to their APIs directly
+# (rdtclient downloads from Real-Debrid over HTTPS: no peer-to-peer from this host).
+# Everything shares DATA_DIR as /data: torrents/ (downloads) and media/ (the library) on one
+# filesystem, so imports are hardlinks, not copies, and seeding goes on.
+
+x-arr: &arr
+  restart: unless-stopped
+  environment:
+    - PUID=${PUID}
+    - PGID=${PGID}
+    - UMASK=002
+    - TZ=${TZ}
+
+services:
+  sonarr:
+    <<: *arr
+    image: linuxserver/sonarr:${SONARR_VERSION:-4.0.20@sha256:339814bbf50599ac3b59077c252f29833d0138b59a062d0e82ce37bdc7f04f86}
+    container_name: sonarr
+    ports:
+      - "${SONARR_PORT:-8989}:8989"
+    volumes:
+      - ./sonarr:/config
+      - ${DATA_DIR}:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8989/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  radarr:
+    <<: *arr
+    image: linuxserver/radarr:${RADARR_VERSION:-7.0.3@sha256:044788f5508b7f67a3e0368cdd142c77c4d4cd5aec2efaba53e1a68b6b6231e7}
+    container_name: radarr
+    ports:
+      - "${RADARR_PORT:-7878}:7878"
+    volumes:
+      - ./radarr:/config
+      - ${DATA_DIR}:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:7878/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  prowlarr:
+    <<: *arr
+    image: linuxserver/prowlarr:${PROWLARR_VERSION:-3.0.2@sha256:45117ba8439e2337a92ffe38a451a4dafc0be771754d05d88cdf102419d09646}
+    container_name: prowlarr
+    ports:
+      - "${PROWLARR_PORT:-9696}:9696"
+    volumes:
+      - ./prowlarr:/config
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:9696/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  bazarr:
+    <<: *arr
+    image: linuxserver/bazarr:${BAZARR_VERSION:-1.6.2@sha256:e0c5d45965242830c5eeddaafe9ae2b5e8ca3f6c01ecda9ee9364f550921dc50}
+    container_name: bazarr
+    ports:
+      - "${BAZARR_PORT:-6767}:6767"
+    volumes:
+      - ./bazarr:/config
+      - ${DATA_DIR}:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "-o", "/dev/null", "http://localhost:6767/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  # Profilarr v2 (v1 is unmaintained): its own healthcheck; the parser only for testing profiles
+  profilarr:
+    image: ghcr.io/dictionarry-hub/profilarr:${PROFILARR_VERSION:-2.3.1@sha256:352e42dec74ecfd68d13bb198fbc6d9346e3a8c55003026e1814e59319a2176d}
+    container_name: profilarr
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      - PARSER_HOST=profilarr-parser
+      - PARSER_PORT=5000
+      - ORIGIN=${PROFILARR_URL:-}
+    ports:
+      - "${PROFILARR_PORT:-6868}:6868"
+    volumes:
+      - ./profilarr:/config
+    depends_on:
+      profilarr-parser:
+        condition: service_healthy
+
+  profilarr-parser:
+    image: ghcr.io/dictionarry-hub/profilarr-parser:${PROFILARR_PARSER_VERSION:-2.3.1@sha256:234084df7037e76b98c66f5ab220dc0d10ef8f34145ded57b9af257f057bdda6}
+    container_name: profilarr-parser
+    restart: unless-stopped
+
+  # FlareSolverr: Prowlarr's proxy for Cloudflare-protected indexers (http://flaresolverr:8191);
+  # never published (it opens any page it's asked to)
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:${FLARESOLVERR_VERSION:-v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767}
+    container_name: flaresolverr
+    restart: unless-stopped
+    environment:
+      - LOG_LEVEL=info
+      - TZ=${TZ}
+    tmpfs:
+      - /tmp:size=256M,mode=1777
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "-o", "/dev/null", "http://localhost:8191/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # rdtclient: Real-Debrid as a download client (Sonarr / Radarr add it as qBittorrent, rdtclient:6500);
+  # it sees only torrents/ (its downloads in torrents/rdt), at the same /data path as the others
+  rdtclient:
+    image: rogerfar/rdtclient:${RDTCLIENT_VERSION:-2.0.143@sha256:68523637d09ec8a120bd272756d58b393448a656b5967bd45622c4891c65ff36}
+    container_name: rdtclient
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    ports:
+      - "${RDTCLIENT_PORT:-6500}:6500"
+    volumes:
+      - ./rdtclient:/data/db
+      - ${DATA_DIR}/torrents:/data/torrents
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+
+  seerr:
+    image: ghcr.io/seerr-team/seerr:${SEERR_VERSION:-v3.5.2@sha256:aadee014b40e28cf9aa4928bc9d1183a6eb08f8c44d543cddc9efdcb16549be2}
+    container_name: seerr
+    restart: unless-stopped
+    user: "${PUID}:${PGID}"
+    init: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    environment:
+      - LOG_LEVEL=info
+      - TZ=${TZ}
+    ports:
+      - "${SEERR_PORT:-5055}:5055"
+    volumes:
+      - ./seerr:/app/config
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://localhost:5055/api/v1/settings/public || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # qBittorrent: all its traffic through the VPN (no VPN, no traffic); its web UI on gluetun's port
+  qbittorrent:
+    <<: *arr
+    profiles: [torrent-vpn]
+    image: linuxserver/qbittorrent:${QBITTORRENT_VERSION:-5.3.0@sha256:3d4c4545d51a690a0df15a2ff99038823a88a9822df8e794526447b9afbd7384}
+    container_name: qbittorrent
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - UMASK=002
+      - TZ=${TZ}
+      - WEBUI_PORT=8080
+      - TORRENTING_PORT=${TORRENT_PORT:-6881}
+    volumes:
+      - ./qbittorrent:/config
+      - ${DATA_DIR}:/data
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun:
+        condition: service_healthy
+        restart: true
+    # if gluetun restarts, this container is left without a network: exit, so it restarts into gluetun's
+    healthcheck:
+      test: ["CMD-SHELL", "[ -e /sys/class/net/eth0 ] || kill 1"]
+      interval: 30s
+      timeout: 5s
+
+  gluetun:
+    profiles: [torrent-vpn]
+    image: qmcgaw/gluetun:${GLUETUN_VERSION:-v3.41.3@sha256:fa19cc76b2af13d57a8d3dc3066f2ada061b1c761b8aecf989b3877c0486e027}
+    container_name: arr-vpn
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - VPN_SERVICE_PROVIDER=${VPN_SERVICE_PROVIDER}
+      - VPN_TYPE=wireguard
+      - WIREGUARD_PRIVATE_KEY=${WIREGUARD_PRIVATE_KEY}
+      - WIREGUARD_ADDRESSES=${WIREGUARD_ADDRESSES}
+      - SERVER_COUNTRIES=${VPN_SERVER_COUNTRIES}
+      - WIREGUARD_MTU=1420
+      - FIREWALL_VPN_INPUT_PORTS=${TORRENT_PORT:-6881}   # reachable only if the provider forwards it
+      - TZ=${TZ}
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "1"
+    ports:
+      - "${QBITTORRENT_PORT:-8080}:8080"
+    networks:
+      default:
+        aliases: [qbittorrent]                # Sonarr and Radarr reach it at http://qbittorrent:8080

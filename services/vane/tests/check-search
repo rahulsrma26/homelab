@@ -1,0 +1,10 @@
+#!/bin/bash
+# A search through SearXNG and LiteLLM's real models, with sources (run by hand, once installed)
+# Usage: tests/check-search [chat model] [embedding model]   (as named in LiteLLM; default assistant, embeddings)
+set -euo pipefail
+port=$(grep -E '^PORT=' .env | cut -d= -f2 | tr -d "'\"")
+api="http://localhost:${port:-3000}/api"
+pid=$(curl -sf "$api/providers" | python3 -c "import sys,json; print([p['id'] for p in json.load(sys.stdin)['providers'] if p['name']=='OpenAI'][0])")
+body="{\"query\":\"what is searxng\",\"sources\":[\"web\"],\"chatModel\":{\"providerId\":\"$pid\",\"key\":\"${1:-assistant}\"},\"embeddingModel\":{\"providerId\":\"$pid\",\"key\":\"${2:-embeddings}\"}}"
+curl -sf --max-time 300 -X POST "$api/search" -H 'Content-Type: application/json' -d "$body" \
+    | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["message"] and d["sources"], d; print("vane: answered with %d sources:" % len(d["sources"])); print(d["message"][:300])'

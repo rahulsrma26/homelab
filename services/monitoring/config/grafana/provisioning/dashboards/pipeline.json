@@ -1,14 +1,14 @@
 {
   "uid": "labber-pipeline",
   "title": "Pipeline",
-  "description": "The release pipeline (dev \u2192 canary \u2192 main) as the gatekeeper sees it, and every guest that follows it (labber sync).",
+  "description": "Where each change is (dev → canary → main), what moves it next and when, and the guests that follow main (labber sync).",
   "tags": [
     "homelab",
     "labber"
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "time": {
     "from": "now-24h",
     "to": "now"
@@ -25,7 +25,7 @@
     {
       "id": 1,
       "type": "row",
-      "title": "Release pipeline: dev \u2192 canary \u2192 main",
+      "title": "Where things are: dev → canary → main",
       "collapsed": false,
       "panels": [],
       "gridPos": {
@@ -38,7 +38,8 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "Canary record",
+      "title": "1 · dev: waiting to go to the canary",
+      "description": "Merges on dev that are on neither the canary nor main (homelab and homelab-config). They go to the canary at the first gatekeeper run (every 2 min) after CI passes; dashboards, docs and by-hand templates go straight to main instead.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -46,7 +47,7 @@
       "gridPos": {
         "x": 0,
         "y": 1,
-        "w": 3,
+        "w": 8,
         "h": 4
       },
       "targets": [
@@ -55,7 +56,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(gatekeeper_record_seq{stage=\"canary\"})",
+          "expr": "sum(gatekeeper_changes{stage=\"dev\"})",
           "refId": "A",
           "instant": true,
           "range": false
@@ -71,12 +72,23 @@
         },
         "colorMode": "value",
         "graphMode": "none",
-        "textMode": "auto",
-        "justifyMode": "center"
+        "textMode": "value",
+        "justifyMode": "center",
+        "wideLayout": true
       },
       "fieldConfig": {
         "defaults": {
-          "mappings": [],
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "nothing waiting",
+                  "color": "green"
+                }
+              }
+            }
+          ],
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -85,24 +97,25 @@
                 "value": null
               }
             ]
-          }
+          },
+          "unit": "suffix: waiting"
         },
         "overrides": []
-      },
-      "description": "The newest release the gatekeeper published for the canary (it moves there once CI passed on dev)."
+      }
     },
     {
       "id": 3,
       "type": "stat",
-      "title": "Main record",
+      "title": "2 · canary: under test",
+      "description": "Merges the canary runs that main doesn't have yet. They go to main once the canary has run them healthy for the whole test window.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 3,
+        "x": 8,
         "y": 1,
-        "w": 3,
+        "w": 8,
         "h": 4
       },
       "targets": [
@@ -111,7 +124,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(gatekeeper_record_seq{stage=\"main\"})",
+          "expr": "sum(gatekeeper_changes{stage=\"canary\"})",
           "refId": "A",
           "instant": true,
           "range": false
@@ -127,8 +140,139 @@
         },
         "colorMode": "value",
         "graphMode": "none",
-        "textMode": "auto",
-        "justifyMode": "center"
+        "textMode": "value",
+        "justifyMode": "center",
+        "wideLayout": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "nothing under test",
+                  "color": "green"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              }
+            ]
+          },
+          "unit": "suffix: under test"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "3 · main: last moved",
+      "description": "When main last moved: what the enrolled guests apply (labber sync).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 8,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "time() - max(gatekeeper_record_timestamp{stage=\"main\"})",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "wideLayout": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Next for dev",
+      "description": "What moves dev's changes to the canary, in the gatekeeper's words.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 8,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (why) (gatekeeper_dev_status)",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{why}}"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "name",
+        "justifyMode": "center",
+        "wideLayout": true,
+        "text": {
+          "valueSize": 18
+        }
       },
       "fieldConfig": {
         "defaults": {
@@ -144,22 +288,96 @@
           }
         },
         "overrides": []
-      },
-      "description": "The newest release on main: what enrolled guests apply."
+      }
     },
     {
-      "id": 4,
-      "type": "stat",
-      "title": "Main moves at",
+      "id": 6,
+      "type": "gauge",
+      "title": "Test window",
+      "description": "How much of the test window the canary has done on this release. Main moves when it is full and the canary stayed healthy throughout; a new merge to the canary starts it again.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 6,
-        "y": 1,
+        "x": 8,
+        "y": 5,
         "w": 4,
         "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "clamp(100 * (time() - (max(gatekeeper_main_eta_timestamp) - max(gatekeeper_evidence_window_seconds) - 120)) / max(gatekeeper_evidence_window_seconds), 0, 100) and on() (max(gatekeeper_main_eta_timestamp) > 0)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": false,
+        "minVizHeight": 60
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "not running",
+                  "color": "text"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 100
+              }
+            ]
+          },
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "decimals": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Lands in main at",
+      "description": "When main moves if the canary stays healthy (your browser's time zone).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 4,
+        "h": 2
       },
       "targets": [
         {
@@ -181,10 +399,11 @@
           "fields": "",
           "values": false
         },
-        "colorMode": "value",
+        "colorMode": "none",
         "graphMode": "none",
-        "textMode": "auto",
-        "justifyMode": "center"
+        "textMode": "value",
+        "justifyMode": "center",
+        "wideLayout": true
       },
       "fieldConfig": {
         "defaults": {
@@ -194,7 +413,8 @@
               "options": {
                 "match": "null",
                 "result": {
-                  "text": "nothing waiting"
+                  "text": "—",
+                  "color": "text"
                 }
               }
             }
@@ -203,30 +423,30 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "blue",
+                "color": "text",
                 "value": null
               }
             ]
           },
-          "unit": "dateTimeFromNow"
+          "unit": "dateTimeAsLocalNoDateIfToday"
         },
         "overrides": []
-      },
-      "description": "The canary record plus the evidence window. Any new merge on dev restarts it; a failure on the canary stops it."
+      }
     },
     {
-      "id": 20,
+      "id": 8,
       "type": "stat",
-      "title": "Main moves in",
+      "title": "in",
+      "description": "Time left until main moves, if the canary stays healthy.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 10,
-        "y": 1,
+        "x": 12,
+        "y": 7,
         "w": 4,
-        "h": 4
+        "h": 2
       },
       "targets": [
         {
@@ -248,10 +468,11 @@
           "fields": "",
           "values": false
         },
-        "colorMode": "value",
+        "colorMode": "none",
         "graphMode": "none",
-        "textMode": "auto",
-        "justifyMode": "center"
+        "textMode": "value",
+        "justifyMode": "center",
+        "wideLayout": true
       },
       "fieldConfig": {
         "defaults": {
@@ -261,17 +482,8 @@
               "options": {
                 "match": "null",
                 "result": {
-                  "text": "nothing waiting"
-                }
-              }
-            },
-            {
-              "type": "range",
-              "options": {
-                "from": -1000000000000.0,
-                "to": 0,
-                "result": {
-                  "text": "any minute"
+                  "text": "—",
+                  "color": "text"
                 }
               }
             }
@@ -280,29 +492,28 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "blue",
+                "color": "text",
                 "value": null
               }
             ]
           },
-          "unit": "dtdurations",
-          "decimals": 0
+          "unit": "s"
         },
         "overrides": []
-      },
-      "description": "Time left until the gatekeeper moves main, if the canary stays healthy: from when the canary first ran this release, plus the evidence window. A new merge on dev restarts it; a failure on the canary stops it."
+      }
     },
     {
-      "id": 5,
+      "id": 9,
       "type": "stat",
-      "title": "Waiting for a day \u2192  PromotionStuck",
+      "title": "Guests on main's release",
+      "description": "Enrolled guests that already run main's newest release.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 14,
-        "y": 1,
+        "x": 16,
+        "y": 5,
         "w": 4,
         "h": 4
       },
@@ -312,7 +523,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(gatekeeper_promotion_waiting_seconds)",
+          "expr": "count(max by (instance) (labber_sync_seq) >= scalar(max(gatekeeper_record_seq{stage=\"main\"}))) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -328,8 +539,66 @@
         },
         "colorMode": "value",
         "graphMode": "none",
-        "textMode": "auto",
-        "justifyMode": "center"
+        "textMode": "value",
+        "justifyMode": "center",
+        "wideLayout": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "Guests behind main",
+      "description": "Enrolled guests still on an older release: they catch up at their next sync (main's waves first).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 5,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count(max by (instance) (labber_sync_seq) < scalar(max(gatekeeper_record_seq{stage=\"main\"}))) or vector(0)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "wideLayout": true
       },
       "fieldConfig": {
         "defaults": {
@@ -343,33 +612,89 @@
               },
               {
                 "color": "orange",
-                "value": 10800
-              },
-              {
-                "color": "red",
-                "value": 86400
+                "value": 1
               }
             ]
-          },
-          "unit": "s"
+          }
         },
         "overrides": []
-      },
-      "description": "How long canary and main have differed."
+      }
     },
     {
-      "id": 6,
+      "id": 11,
       "type": "stat",
-      "title": "PRs waiting for you",
+      "title": "Why main waits (the gatekeeper's last word)",
+      "description": "Refreshed every gatekeeper run (2 min).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 18,
-        "y": 1,
-        "w": 3,
-        "h": 4
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 3
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (why) (gatekeeper_canary_status)",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{why}}"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "name",
+        "justifyMode": "center",
+        "wideLayout": true,
+        "text": {
+          "valueSize": 18
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "PRs waiting for you",
+      "description": "Open PRs on dev that need your approval (not low-risk).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 4,
+        "h": 3
       },
       "targets": [
         {
@@ -393,8 +718,9 @@
         },
         "colorMode": "value",
         "graphMode": "none",
-        "textMode": "auto",
-        "justifyMode": "center"
+        "textMode": "value",
+        "justifyMode": "center",
+        "wideLayout": true
       },
       "fieldConfig": {
         "defaults": {
@@ -414,22 +740,22 @@
           }
         },
         "overrides": []
-      },
-      "description": "Open PRs on dev that need your approval (not low-risk)."
+      }
     },
     {
-      "id": 7,
+      "id": 13,
       "type": "stat",
       "title": "Low-risk, in their quiet days",
+      "description": "Renovate PRs the gatekeeper approves by itself once quiet for 3 days.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 21,
-        "y": 1,
-        "w": 3,
-        "h": 4
+        "x": 16,
+        "y": 9,
+        "w": 4,
+        "h": 3
       },
       "targets": [
         {
@@ -453,8 +779,9 @@
         },
         "colorMode": "value",
         "graphMode": "none",
-        "textMode": "auto",
-        "justifyMode": "center"
+        "textMode": "value",
+        "justifyMode": "center",
+        "wideLayout": true
       },
       "fieldConfig": {
         "defaults": {
@@ -470,141 +797,22 @@
           }
         },
         "overrides": []
-      },
-      "description": "Renovate PRs the gatekeeper will approve once quiet for 3 days."
-    },
-    {
-      "id": 8,
-      "type": "stat",
-      "title": "Canary \u2192 main: the gatekeeper's last word",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 5,
-        "w": 13,
-        "h": 5
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "max by (why) (gatekeeper_canary_status)",
-          "refId": "A",
-          "instant": true,
-          "range": false,
-          "format": "time_series",
-          "legendFormat": "{{why}}"
-        }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "none",
-        "graphMode": "none",
-        "textMode": "name",
-        "justifyMode": "center",
-        "text": {
-          "titleSize": 22
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "text"
-          }
-        },
-        "overrides": []
-      },
-      "description": "Why main waits, in the gatekeeper's words (refreshed every run, every 2 minutes)."
-    },
-    {
-      "id": 9,
-      "type": "stat",
-      "title": "Gatekeeper last run",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 13,
-        "y": 5,
-        "w": 4,
-        "h": 5
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "time() - max(gatekeeper_last_run_timestamp)",
-          "refId": "A",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "auto",
-        "justifyMode": "center"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 300
-              },
-              {
-                "color": "red",
-                "value": 900
-              }
-            ]
-          },
-          "unit": "s"
-        },
-        "overrides": []
       }
     },
     {
-      "id": 10,
+      "id": 14,
       "type": "stat",
       "title": "Gatekeeper",
+      "description": "It runs every 2 minutes on the Forgejo LXC.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 17,
-        "y": 5,
-        "w": 7,
-        "h": 5
+        "x": 20,
+        "y": 9,
+        "w": 4,
+        "h": 3
       },
       "targets": [
         {
@@ -612,7 +820,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(gatekeeper_last_run_ok) + 2 * max(gatekeeper_paused)",
+          "expr": "((max(gatekeeper_last_run_ok) + 2 * max(gatekeeper_paused)) and on() (time() - max(gatekeeper_last_run_timestamp) < 600)) or on() vector(4)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -628,8 +836,9 @@
         },
         "colorMode": "value",
         "graphMode": "none",
-        "textMode": "auto",
-        "justifyMode": "center"
+        "textMode": "value",
+        "justifyMode": "center",
+        "wideLayout": true
       },
       "fieldConfig": {
         "defaults": {
@@ -652,6 +861,10 @@
                 "3": {
                   "text": "paused",
                   "color": "orange"
+                },
+                "4": {
+                  "text": "no run for 10 min",
+                  "color": "red"
                 }
               }
             }
@@ -670,20 +883,257 @@
       }
     },
     {
-      "id": 11,
+      "id": 15,
+      "type": "row",
+      "title": "What's moving",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 16,
+      "type": "table",
+      "title": "On the canary: goes to main next",
+      "description": "Newest first, up to 15 per repo. homelab-config's changes usually skip the canary (straight to main) unless tied to a release.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (repo, pr, title) (gatekeeper_change_info{stage=\"canary\"}) * 1000",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "merged",
+            "desc": true
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          },
+          "noValue": "nothing"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "merged"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeFromNow"
+              },
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PR"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 70
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "repo"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "pr": 0,
+              "title": 1,
+              "repo": 2,
+              "Value": 3
+            },
+            "renameByName": {
+              "pr": "PR",
+              "Value": "merged"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "table",
+      "title": "On dev: goes to the canary next",
+      "description": "Newest first, up to 15 per repo.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (repo, pr, title) (gatekeeper_change_info{stage=\"dev\"}) * 1000",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "merged",
+            "desc": true
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          },
+          "noValue": "nothing"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "merged"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeFromNow"
+              },
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PR"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 70
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "repo"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "pr": 0,
+              "title": 1,
+              "repo": 2,
+              "Value": 3
+            },
+            "renameByName": {
+              "pr": "PR",
+              "Value": "merged"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 18,
       "type": "row",
       "title": "Enrolled guests (labber sync)",
       "collapsed": false,
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 10,
+        "y": 20,
         "w": 24,
         "h": 1
       }
     },
     {
-      "id": 12,
+      "id": 19,
       "type": "table",
       "title": "Guests: release and health",
       "datasource": {
@@ -692,7 +1142,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 11,
+        "y": 21,
         "w": 14,
         "h": 7
       },
@@ -762,6 +1212,17 @@
           "instant": true,
           "range": false,
           "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "scalar(max(gatekeeper_record_seq{stage=\"main\"})) - max by (instance) (labber_sync_seq)",
+          "refId": "G",
+          "instant": true,
+          "range": false,
+          "format": "table"
         }
       ],
       "transformations": [
@@ -782,7 +1243,8 @@
               "Value #C": "unhealthy",
               "Value #D": "error",
               "Value #E": "refused",
-              "Value #F": "last good sync"
+              "Value #F": "last good sync",
+              "Value #G": "releases behind main"
             }
           }
         }
@@ -899,13 +1361,43 @@
                 "value": "s"
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "releases behind main"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
           }
         ]
       },
       "description": "Each enrolled guest: the release it runs, its services' health, and whether its last sync worked. The canary reports to its own Prometheus (the gatekeeper reads it): see the panels above."
     },
     {
-      "id": 13,
+      "id": 20,
       "type": "table",
       "title": "Ready for you (prepared updates, pulled)",
       "datasource": {
@@ -914,7 +1406,7 @@
       },
       "gridPos": {
         "x": 14,
-        "y": 11,
+        "y": 21,
         "w": 10,
         "h": 7
       },
@@ -960,20 +1452,20 @@
       "description": "Deploy with the runbook (runbooks/deploy-prepared.md): labber <svc> update --ready, then check."
     },
     {
-      "id": 14,
+      "id": 21,
       "type": "row",
       "title": "Needs a look",
       "collapsed": false,
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 18,
+        "y": 28,
         "w": 24,
         "h": 1
       }
     },
     {
-      "id": 15,
+      "id": 22,
       "type": "table",
       "title": "Held",
       "datasource": {
@@ -982,7 +1474,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 19,
+        "y": 29,
         "w": 8,
         "h": 6
       },
@@ -1028,7 +1520,7 @@
       "description": "labber sync release <svc> on the guest lets it update again."
     },
     {
-      "id": 16,
+      "id": 23,
       "type": "table",
       "title": "Waiting for a new setting",
       "datasource": {
@@ -1037,7 +1529,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 19,
+        "y": 29,
         "w": 8,
         "h": 6
       },
@@ -1083,7 +1575,7 @@
       "description": "Add the value to the service's .env on the guest; the next sync applies the update."
     },
     {
-      "id": 17,
+      "id": 24,
       "type": "table",
       "title": "Update failed, rolled back",
       "datasource": {
@@ -1092,7 +1584,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 19,
+        "y": 29,
         "w": 8,
         "h": 6
       },
@@ -1138,29 +1630,29 @@
       "description": "Not retried until a newer version; labber sync retry <svc> to try again."
     },
     {
-      "id": 18,
+      "id": 25,
       "type": "row",
       "title": "History",
       "collapsed": false,
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 25,
+        "y": 35,
         "w": 24,
         "h": 1
       }
     },
     {
-      "id": 19,
+      "id": 26,
       "type": "timeseries",
-      "title": "Records and guests' releases",
+      "title": "When the canary and main moved (release numbers: each step is a move)",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "x": 0,
-        "y": 26,
+        "y": 36,
         "w": 24,
         "h": 8
       },

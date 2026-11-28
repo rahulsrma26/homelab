@@ -1248,9 +1248,9 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 14,
+        "y": 23,
         "w": 24,
-        "h": 8
+        "h": 14
       },
       "targets": [
         {
@@ -1301,7 +1301,7 @@
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "right",
+          "placement": "bottom",
           "calcs": ["mean", "min", "max"]
         },
         "tooltip": {
@@ -1321,9 +1321,9 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 22,
+        "y": 37,
         "w": 24,
-        "h": 8
+        "h": 14
       },
       "targets": [
         {
@@ -1374,7 +1374,7 @@
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "right",
+          "placement": "bottom",
           "calcs": ["mean", "min", "max"]
         },
         "tooltip": {
@@ -1394,9 +1394,9 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 30,
+        "y": 51,
         "w": 12,
-        "h": 8
+        "h": 14
       },
       "targets": [
         {
@@ -1427,7 +1427,7 @@
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "right",
+          "placement": "bottom",
           "calcs": ["mean", "min", "max"]
         },
         "tooltip": {
@@ -1447,9 +1447,9 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 30,
+        "y": 51,
         "w": 12,
-        "h": 8
+        "h": 14
       },
       "targets": [
         {
@@ -1481,7 +1481,7 @@
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "right",
+          "placement": "bottom",
           "calcs": ["mean", "min", "max"]
         },
         "tooltip": {
@@ -1501,7 +1501,7 @@
       "description": "Bytes written to each disk in the period: the drive's own SMART counter where it has one, else the kernel's (the same as the graph). Prometheus keeps 90 days.",
       "gridPos": {
         "x": 0,
-        "y": 38,
+        "y": 13,
         "w": 24,
         "h": 10
       },
@@ -1668,7 +1668,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 48
+        "y": 65
       },
       "panels": [
         {
@@ -1684,7 +1684,7 @@
             "h": 14,
             "w": 24,
             "x": 0,
-            "y": 49
+            "y": 66
           },
           "targets": [
             {

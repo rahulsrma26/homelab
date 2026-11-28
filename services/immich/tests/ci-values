@@ -1,3 +1,5 @@
-# CI's test install (tests/ci/smoke.sh): no iGPU on the CI host, the optional parts off
+# CI's test install (tests/ci/smoke.sh): no iGPU on the CI host, the optional parts off, the library
+# in the test's own folder (not /mnt/photos on the runner)
 COMPOSE_FILE=docker-compose.yml:tests/compose.ci.yml
 COMPOSE_PROFILES=ml-no,kiosk-no,frame-no,powertools-no
+UPLOAD_LOCATION=./library

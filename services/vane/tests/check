@@ -1,0 +1,17 @@
+#!/bin/bash
+# Vane answers, took LiteLLM and SearXNG from .env, and keeps a model added in Settings (its API)
+# (a search through both needs the real models: tests/check-search, by hand)
+set -euo pipefail
+val() { grep -E "^$1=" .env | cut -d= -f2- | tr -d "'\""; }
+port=$(val PORT); api="http://localhost:${port:-3000}/api"
+json() { python3 -c "import sys,json; d=json.load(sys.stdin); $1"; }
+cfg=$(curl -sf "$api/config")
+json "c=d['values']; o=[p for p in c['modelProviders'] if p['type']=='openai']; assert o and o[0]['config']['baseURL']=='$(val OPENAI_BASE_URL)', o; assert c['search']['searxngURL']=='$(val SEARXNG_API_URL)', c['search']; print('vane: LiteLLM and SearXNG from .env')" <<< "$cfg"
+pid=$(json "print([p['id'] for p in d['values']['modelProviders'] if p['type']=='openai'][0])" <<< "$cfg")
+add() {   # type key (already there after an upgrade: added once only)
+    curl -sf "$api/providers" | json "import sys; p=[p for p in d['providers'] if p['id']=='$pid'][0]; sys.exit(0 if '$2' in [m['key'] for m in p['$1Models']] else 1)" && return 0
+    curl -sf -X POST "$api/providers/$pid/models" -H 'Content-Type: application/json' \
+        -d "{\"type\":\"$1\",\"key\":\"$2\",\"name\":\"$2\"}" >/dev/null
+}
+add chat assistant; add embedding embeddings
+curl -sf "$api/providers" | json "p=[p for p in d['providers'] if p['id']=='$pid'][0]; assert [m['key'] for m in p['chatModels']]==['assistant'], p; print('vane: model added')"

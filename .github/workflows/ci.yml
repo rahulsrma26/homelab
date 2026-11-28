@@ -63,6 +63,7 @@ jobs:
       - run: tests/monitoring/run-log-limits.sh
       - run: tests/monitoring/run-pve-targets.sh
       - run: tests/monitoring/run-push-gate.sh
+      - run: tests/monitoring/run-backup-age.sh
 
   services:
     name: Compose variants and Authelia configuration

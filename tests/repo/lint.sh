@@ -127,6 +127,21 @@ while IFS= read -r compose; do
     done < <(grep -nE '^[[:space:]]+image:.*\$\{[A-Za-z0-9_]+:-[^}]*\}[^[:space:]"'"'"']' "$compose")
 done < <(git ls-files --cached --others --exclude-standard -- '*docker-compose.yml' 'services/*/compose.*.yml')
 
+echo ":: Dockerfile base images"
+# every FROM in a service's Dockerfile pinned to a digest (name:tag@sha256:…, Renovate's dockerfile
+# manager keeps it current); scratch and an earlier stage (FROM fetch) need none
+while IFS= read -r df; do
+    stages=" scratch "
+    while IFS=: read -r line rest; do
+        read -r _ img as stage _ <<< "$rest"
+        [[ "$img" == --platform=* ]] && { img=$as; as=$stage; stage=$(awk '{print $5}' <<< "$rest"); }
+        if [[ "$stages" != *" ${img,,} "* && ! "$img" =~ ^[^@[:space:]]+:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
+            err "$df:$line" "FROM $img: pin the base image as  name:tag@sha256:…  (Renovate keeps the digest current)"
+        fi
+        [[ "${as,,}" == as && -n "$stage" ]] && stages+="${stage,,} "
+    done < <(grep -niE '^[[:space:]]*FROM[[:space:]]' "$df")
+done < <(git ls-files --cached --others --exclude-standard -- 'services/**Dockerfile')
+
 echo ":: labber.yml"
 # only the keys labber reads: a typo would silently switch a protection off
 while IFS= read -r f; do
@@ -140,8 +155,8 @@ while IFS= read -r f; do
         done < <(grep -E '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=.*\|[[:space:]]*generated_dir\(' "$ex" | sed -E 's/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=.*/\1/')
     fi
     while IFS=: read -r line key; do
-        err "$f:$line" "unknown key '$key' (known: health, state, owns, validate)"
-    done < <(grep -nE '^[A-Za-z_-]+:' "$f" | sed -E 's/^([0-9]+):([A-Za-z_-]+):.*/\1:\2/' | grep -vE ':(health|state|owns|validate)$')
+        err "$f:$line" "unknown key '$key' (known: health, state, owns, validate, images)"
+    done < <(grep -nE '^[A-Za-z_-]+:' "$f" | sed -E 's/^([0-9]+):([A-Za-z_-]+):.*/\1:\2/' | grep -vE ':(health|state|owns|validate|images)$')
 done < <(git ls-files --cached --others --exclude-standard -- 'services/*/labber.yml')
 
 echo ":: restart policies"

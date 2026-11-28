@@ -50,6 +50,7 @@ test-monitoring:
 	tests/monitoring/run.sh
 	tests/monitoring/run-log-limits.sh
 	tests/monitoring/run-pve-targets.sh
+	tests/monitoring/run-backup-age.sh
 
 test-services:
 	tests/services/run.sh

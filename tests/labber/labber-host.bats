@@ -230,3 +230,72 @@ commit() {   # commit <message> [unsigned]: changes 1012.fw
     [[ "$output" == *"isn't signed"* ]]
     nope grep -q "# one" "$T/pve/firewall/1012.fw"
 }
+
+# ── update: labber-host itself, from homelab's main ────────────────────────────
+
+@test "update: a long history (more than the 10 changes shown) still asks and installs" {
+    fw_repo
+    git init -qb main "$T/hl"; mkdir -p "$T/hl/labber"
+    echo "homelab_repo=file://$T/hl" >> "$LABBER_HOST_FWCONF"
+    cp "$LH" "$T/self"
+    hl_commit() {   # a signed change to labber-host, version 99.0.<n>
+        sed "s/^VERSION=\".*\"$/VERSION=\"99.0.$1\"/" "$LH" > "$T/hl/labber/labber-host"
+        git -C "$T/hl" add -A
+        git -C "$T/hl" -c user.name=forgejo -c user.email=f@x -c gpg.format=ssh -c user.signingkey="$T/key" commit -S -qm "labber-host 99.0.$1"
+    }
+    hl_commit 1
+    # history to walk after the 10 shown (git log is still writing when they're printed)
+    for n in $(seq 1 500); do git -C "$T/hl" -c user.name=x -c user.email=x@x commit -q --allow-empty -m "other $n"; done
+    for n in $(seq 2 12); do hl_commit "$n"; done
+    run bash "$T/self" --yes update
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"labber-host 99.0.12"* ]]
+    [[ "$output" == *"lines differ"* ]]
+    [[ "$output" == *"✓ labber-host 99.0.12"* ]]
+    grep -q '^VERSION="99.0.12"$' "$T/self"
+}
+
+# ── create: a guest file → the create command (the rest runs on a real host: tests/pve) ──
+
+plan() {   # plan <guest file>: create_plan into $T/plan
+    mkdir -p "$T/plan"
+    bash -c "source <(sed -n '/^create_plan() {/,/^}/p' '$LH'); create_plan '$1' '$T/plan'"
+}
+vmfile() {
+    printf '%s\n' "#@ kind qemu" "#@ image local:import/debian-13-generic-amd64-1-2.qcow2" "#@ ip 192.0.2.32/24" "#@ gw 192.0.2.1" \
+        "# a desk%3A top" "agent: 1" "boot: order=virtio0" "cores: 2" "name: desk" "net0: virtio,bridge=vmbr0,firewall=1,tag=26" \
+        "scsi1: tank,backup=0,size=512M" "virtio0: tank,discard=on,iothread=1,size=32G" "$@" > "$T/vm.conf"
+}
+
+@test "create, a VM: the boot disk imports the image and is grown after; other disks sized; the rest as it is" {
+    vmfile "efidisk0: tank,efitype=4m,pre-enrolled-keys=0,size=1M"
+    run plan "$T/vm.conf"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(paste -sd' ' "$T/plan/args")" = "--agent 1 --boot order=virtio0 --cores 2 --name desk --net0 virtio,bridge=vmbr0,firewall=1,tag=26 --scsi1 tank:0.5,backup=0 --virtio0 tank:0,import-from=local:import/debian-13-generic-amd64-1-2.qcow2,discard=on,iothread=1 --efidisk0 tank:1,efitype=4m,pre-enrolled-keys=0" ]
+    [ "$(paste -sd' ' "$T/plan/bootdisk")" = "virtio0 32" ]
+    [ "$(cat "$T/plan/ip") $(cat "$T/plan/gw") $(cat "$T/plan/dns")" = "192.0.2.32/24 192.0.2.1 192.0.2.1" ]
+    [ "$(cat "$T/plan/raw")" = "# a desk%3A top" ]
+    [ "$(cat "$T/plan/storages")" = "tank" ]
+}
+
+@test "create, a VM: the boot order picks the disk; #@ dns over the gateway" {
+    vmfile "#@ dns 192.0.2.5"; sed -i 's/^boot: .*/boot: order=scsi1;net0/; s/size=512M/size=8G/' "$T/vm.conf"
+    run plan "$T/vm.conf"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(paste -sd' ' "$T/plan/bootdisk")" = "scsi1 8" ]
+    grep -qx 'tank:0,import-from=local:import/debian-13-generic-amd64-1-2.qcow2,backup=0' "$T/plan/args"
+    grep -qx 'tank:32,discard=on,iothread=1' "$T/plan/args"
+    [ "$(cat "$T/plan/dns")" = "192.0.2.5" ]
+}
+
+@test "create, a VM: refused without an image, an address, a gateway, the agent, a disk; with a CD drive or ide2" {
+    for c in "/^#@ image/d@@no \"#@ image" "/^#@ ip/d@@no \"#@ ip" "s|^#@ ip .*|#@ ip 192.0.2.32|@@no \"#@ ip" "/^#@ gw/d@@no \"#@ gw" \
+             "/^agent:/d@@needs \"agent: 1\"" "s/^agent: .*/agent: 0/@@needs \"agent: 1\"" "/^virtio0:/d;/^scsi1:/d@@no disk to put the image on"; do
+        vmfile; sed -i "${c%%@@*}" "$T/vm.conf"
+        run plan "$T/vm.conf"
+        [ "$status" -ne 0 ] || { echo "${c%%@@*}: not refused"; false; }
+        grep -qF -- "${c#*@@}" <<< "$output" || { echo "${c%%@@*}: $output"; false; }
+    done
+    vmfile "ide2: local:iso/x.iso,media=cdrom"; run plan "$T/vm.conf"; [ "$status" -ne 0 ]; grep -qF "a CD drive" <<< "$output"
+    vmfile "ide2: tank,size=1G"; run plan "$T/vm.conf"; [ "$status" -ne 0 ]; grep -qF "ide2 is where create puts the cloud-init drive" <<< "$output"
+}

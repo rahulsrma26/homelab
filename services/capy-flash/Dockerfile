@@ -2,8 +2,8 @@
 # checked against its SHA-256, run as an unprivileged user. Version and checksum are updated by hand (README.txt).
 FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c
 
-ARG CAPY_VERSION=v0.10.0
-ARG CAPY_SHA256=eed9c8c2ebc99bc9a7a88a3f671b51ca7529c3ed6f685906fd6a23c788a2b19e
+ARG CAPY_VERSION=v0.14.1
+ARG CAPY_SHA256=8da32682601280b5e6094ee48a6961d3e91153aff7ab6e3db4bebc50fff7abb2
 ARG DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update \
